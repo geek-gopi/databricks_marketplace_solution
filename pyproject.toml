@@ -1,0 +1,10 @@
+[project]
+name = "databricks-cost-guard"
+version = "0.1.0"
+description = "Workspace coverage and indicative billing analysis for the Databricks Cost Guard POC"
+requires-python = ">=3.11"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
