@@ -6,7 +6,7 @@ Workspace coverage and billing analysis for the Cost Guard POC. It answers three
 - Which objects are missing, denied, or empty?
 - Which of those gaps are fixed by creating a small workflow, and which are platform limits?
 
-Detection rules and cluster termination are not in this pass. Run the coverage notebook before writing those rules.
+Detection rules and a dry-run remediation planner are included. They are scoped to the telemetry the coverage notebook confirms: billing, pricing, interactive serverless, notebooks, jobs, and SQL query history. Idle classic cluster termination and idle warehouse windows stay not-evaluated until their telemetry exists, and no automated action executes.
 
 ## What the billing notebook already showed
 
@@ -20,6 +20,8 @@ The HTML export of that notebook contains account and identity values. Keep it o
 2. Open `notebooks/01_workspace_coverage` and run it top to bottom.
 3. Open `notebooks/02_billing_views` when you want the `cost_guard` views created or replaced.
 4. Open `notebooks/03_billing_analysis` for the SKU, product, and daily breakdown.
+5. Open `notebooks/04_detection` to run the detection rules, see the findings, and see the dry-run remediation plan.
+6. Open `Cost Guard Findings.lvdash.json` in the AI/BI dashboard editor for the visual view: KPI counters, findings by rule and severity, the findings table, the 30-day cost trend, unpriced SKUs, and telemetry coverage.
 
 Set the `lookback_days` widget before running notebooks 01 and 03. The default is 30. No token or workspace URL is stored in the code. The notebooks use the identity of the person who runs them.
 
@@ -52,6 +54,14 @@ Do not seed a classic cluster termination test from this report. Free Edition of
 
 The price match is the one already confirmed in the workspace: same `cloud`, `sku_name`, and `usage_unit`, `usage_end_time >= price_start_time`, and `price_end_time` is null or `usage_end_time < price_end_time`. Overlapping price rows are reduced to one match per usage record. All `record_type` values are kept. Unpriced SKUs stay in `cost_guard.vw_billing_unpriced_usage` with their quantity and no invented rate. `estimated_priced_effective_list_cost` is list price, not an invoice.
 
+## Detection and dry-run remediation
+
+`notebooks/04_detection` runs the rule engine in `cost_guard/detection` and the planner in `cost_guard/remediation`.
+
+Rules: `job_failed_runs`, `job_retry_pattern`, `job_duration_outlier`, `sql_expensive_queries`, `interactive_daily_spike`, `unpriced_sku_usage`, `untagged_interactive_usage`, `classic_cluster_idle`, `warehouse_idle`. A rule fires only on evidence. A failed read is `not_evaluated`, a short history is `insufficient_data`, and an empty source is `not_fired`. None of these is an impact of zero. Estimated impact shows what was observed and labels the avoidable part unknown rather than inventing a saving.
+
+The planner in `cost_guard/remediation` maps fired findings to policies. Every default policy is advisory except one dry-run terminate for classic interactive clusters, and that policy has an empty allowlist. Nothing is terminated, and no destructive API is called. Planned and blocked actions are recorded as audit rows. The findings append `cost_guard.findings_report_v1` when the current catalog allows it; the on-screen tables are the result even when that write is denied.
+
 ## Local tests
 
 From this folder, with Python 3.11 or newer:
@@ -61,4 +71,4 @@ python -m pip install pytest
 python -m pytest
 ```
 
-The tests use a scripted SQL executor. They do not connect to Databricks.
+The tests use a scripted SQL executor. They do not connect to Databricks. On a Databricks workspace mount, run `PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider` because the mount does not support `__pycache__` directories.

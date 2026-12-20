@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # Cost Guard billing analysis
 # MAGIC
@@ -9,9 +13,11 @@
 # MAGIC The price join is cloud + sku_name + usage_unit + the effective price window.
 
 # COMMAND ----------
+
 # MAGIC %run ./_bootstrap
 
 # COMMAND ----------
+
 try:
     dbutils.widgets.text("lookback_days", "30")
     lookback_days = int(dbutils.widgets.get("lookback_days"))

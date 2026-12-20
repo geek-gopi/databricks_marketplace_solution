@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # Cost Guard billing views
 # MAGIC
@@ -10,9 +14,11 @@
 # MAGIC still reduce the total. The amounts are indicative list prices, not invoices.
 
 # COMMAND ----------
+
 # MAGIC %run ./_bootstrap
 
 # COMMAND ----------
+
 from cost_guard.billing.sql import view_statements
 
 for name, statement in view_statements():
@@ -22,6 +28,7 @@ for name, statement in view_statements():
 print("Views are ready in schema cost_guard.")
 
 # COMMAND ----------
+
 display(spark.sql(
     """
     SELECT sku_name, usage_unit, billing_origin_product,

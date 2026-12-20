@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from cost_guard.detection.models import DetectionReport
 from cost_guard.models import CoverageReport, ReportRow
 
 
@@ -40,4 +41,23 @@ def format_text(report: CoverageReport) -> str:
     for row in report.evidence:
         count = "unknown" if row.row_count is None else str(row.row_count)
         lines.append(f"- {row.object_name or row.check_id}: {row.status}, rows={count}. {row.detail}")
+    return "\n".join(lines)
+
+
+def format_findings_text(report: DetectionReport) -> str:
+    fired = report.fired
+    lines = [
+        f"Cost Guard detection, {report.lookback_days}-day lookback, generated {report.generated_at}",
+        f"{len(fired)} of {len(report.findings)} findings fired.",
+        "",
+    ]
+    for finding in report.findings:
+        marker = "*" if finding.status == "fired" else "-"
+        body = finding.evidence or finding.detail
+        lines.append(f"{marker} {finding.rule_id} [{finding.status}] resource={finding.resource or 'n/a'}: {body}")
+        if finding.status == "fired":
+            lines.append(f"    action: {finding.recommended_action}")
+            lines.append(f"    impact: {finding.estimated_impact}")
+        if finding.next_step:
+            lines.append(f"    next: {finding.next_step}")
     return "\n".join(lines)

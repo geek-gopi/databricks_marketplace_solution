@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # Cost Guard workspace coverage
 # MAGIC
@@ -10,9 +14,11 @@
 # MAGIC It does not change clusters, jobs, warehouses, or pipelines.
 
 # COMMAND ----------
+
 # MAGIC %run ./_bootstrap
 
 # COMMAND ----------
+
 try:
     dbutils.widgets.text("lookback_days", "30")
     lookback_days = int(dbutils.widgets.get("lookback_days"))
@@ -27,6 +33,7 @@ report = run_coverage(SparkSqlExecutor(spark), lookback_days=lookback_days)
 print(format_text(report))
 
 # COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## Workloads
 # MAGIC `can_analyse=true` means there is enough evidence to design a detector.
@@ -36,24 +43,29 @@ print(format_text(report))
 # MAGIC `insufficient_data` means the probe could not validate the field, so it did not count it as zero.
 
 # COMMAND ----------
+
 workload_rows = [row.as_dict() for row in report.workloads]
 display(spark.createDataFrame(workload_rows))
 
 # COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## Evidence
 
 # COMMAND ----------
+
 evidence_rows = [row.as_dict() for row in report.evidence]
 display(spark.createDataFrame(evidence_rows))
 
 # COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## Workflows worth creating
 # MAGIC A seed is recommended only when running it can produce telemetry this workspace is able to record.
 # MAGIC Classic cluster termination is not seeded. Missing platform tables are not created here.
 
 # COMMAND ----------
+
 seeds = [row.as_dict() for row in seed_rows(report)]
 if seeds:
     display(spark.createDataFrame(seeds))
@@ -61,6 +73,7 @@ else:
     print("No seed workflow is required. Read next_step on rows that are not_accessible or insufficient_data.")
 
 # COMMAND ----------
+
 try:
     spark.sql(
         """

@@ -1,0 +1,169 @@
+from cost_guard.detection.engine import Thresholds, run_detection
+from cost_guard.detection.models import FIRED, INSUFFICIENT_DATA, NOT_EVALUATED, NOT_FIRED
+from cost_guard.sqlutil import check_id_from
+
+
+class ScriptedExecutor:
+    def __init__(self, responses: dict):
+        self.responses = responses
+        self.calls: list[str] = []
+
+    def query(self, statement: str):
+        check_id = check_id_from(statement)
+        self.calls.append(check_id)
+        if check_id not in self.responses:
+            raise AssertionError(f"Unexpected statement {check_id}")
+        value = self.responses[check_id]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def _responses():
+    """The shapes the live Free Edition workspace returned for each detection query."""
+    return {
+        "detection_job_run_stats": [
+            {
+                "job_id": "10",
+                "runs": 3,
+                "failed_runs": 1,
+                "avg_duration_seconds": "120.0",
+                "max_duration_seconds": "300.0",
+            }
+        ],
+        "detection_expensive_queries": [
+            {
+                "statement_id": "s1",
+                "executed_by": "tester",
+                "start_time": "2026-12-15",
+                "execution_duration_ms": 900000,
+                "read_bytes": 100,
+                "execution_status": "FINISHED",
+                "statement_preview": "SELECT * FROM wide",
+            }
+        ],
+        "detection_interactive_daily": [
+            {"usage_date": "2026-12-01", "total_usage": "1.0", "estimated_priced_cost": "0.5"},
+            {"usage_date": "2026-12-02", "total_usage": "2.0", "estimated_priced_cost": "1.0"},
+            {"usage_date": "2026-12-03", "total_usage": "20.0", "estimated_priced_cost": "10.0"},
+        ],
+        "unpriced_skus": [
+            {"sku_name": "GENIE_FREE_USAGE", "usage_unit": "DBU", "records": 5, "usage_quantity": "6.0"}
+        ],
+        "detection_untagged_usage": [
+            {"notebook_id": "123", "records": 7, "usage_quantity": "3.0"}
+        ],
+        "detection_classic_clusters": [],
+        "detection_warehouses": Exception(
+            "[DELTA_SHARING_PROVISIONING_STATE_NOT_ACTIVE] not synchronized"
+        ),
+        "detection_warehouse_events": Exception(
+            "[DELTA_SHARING_PROVISIONING_STATE_NOT_ACTIVE] not synchronized"
+        ),
+    }
+
+
+def _by_rule(report):
+    return {finding.rule_id: finding for finding in report.findings}
+
+
+def test_rules_fire_on_observed_workspace_shapes():
+    report = run_detection(ScriptedExecutor(_responses()), lookback_days=30)
+    fired = {finding.rule_id: finding for finding in report.fired}
+
+    assert "job_failed_runs" in fired
+    assert fired["job_failed_runs"].resource == "10"
+    assert "failed_runs=1 of runs=3" in fired["job_failed_runs"].evidence
+
+    assert "sql_expensive_queries" in fired
+    assert fired["sql_expensive_queries"].resource == "s1"
+    assert "900000 ms" in fired["sql_expensive_queries"].evidence
+
+    assert "interactive_daily_spike" in fired
+    assert fired["interactive_daily_spike"].resource == "2026-12-03"
+    assert "median=2.0" in fired["interactive_daily_spike"].evidence
+
+    assert "unpriced_sku_usage" in fired
+    assert fired["unpriced_sku_usage"].resource == "GENIE_FREE_USAGE"
+
+    assert "untagged_interactive_usage" in fired
+    assert fired["untagged_interactive_usage"].resource == "123"
+
+
+def test_rules_that_cannot_fire_report_why():
+    findings = _by_rule(run_detection(ScriptedExecutor(_responses()), lookback_days=30))
+
+    assert findings["job_retry_pattern"].status == NOT_FIRED
+    assert findings["job_duration_outlier"].status == INSUFFICIENT_DATA
+    assert findings["classic_cluster_idle"].status == NOT_FIRED
+    assert "not a saving of zero" in findings["classic_cluster_idle"].detail
+    assert findings["warehouse_idle"].status == NOT_EVALUATED
+    assert "DELTA_SHARING" in findings["warehouse_idle"].detail
+
+
+def test_a_failed_read_is_not_a_zero_impact():
+    responses = _responses()
+    responses["detection_interactive_daily"] = Exception("[INSUFFICIENT_PERMISSIONS] denied")
+    findings = _by_rule(run_detection(ScriptedExecutor(responses), lookback_days=30))
+
+    assert findings["interactive_daily_spike"].status == NOT_EVALUATED
+    assert findings["interactive_daily_spike"].estimated_impact == "unknown"
+    assert "not an impact of zero" in findings["interactive_daily_spike"].next_step
+    # The other rules still ran.
+    assert findings["unpriced_sku_usage"].status == FIRED
+
+
+def test_empty_sources_produce_not_fired_not_errors():
+    responses = _responses()
+    responses["detection_job_run_stats"] = []
+    responses["detection_expensive_queries"] = []
+    responses["detection_interactive_daily"] = []
+    responses["unpriced_skus"] = []
+    responses["detection_untagged_usage"] = []
+    findings = _by_rule(run_detection(ScriptedExecutor(responses), lookback_days=30))
+
+    for rule in (
+        "job_failed_runs",
+        "job_retry_pattern",
+        "sql_expensive_queries",
+        "interactive_daily_spike",
+        "unpriced_sku_usage",
+        "untagged_interactive_usage",
+    ):
+        assert findings[rule].status == NOT_FIRED, rule
+
+
+def test_spike_respects_minimum_usage_floor():
+    responses = _responses()
+    responses["detection_interactive_daily"] = [
+        {"usage_date": "2026-12-01", "total_usage": "0.01", "estimated_priced_cost": "0.005"},
+        {"usage_date": "2026-12-02", "total_usage": "0.02", "estimated_priced_cost": "0.01"},
+        {"usage_date": "2026-12-03", "total_usage": "0.5", "estimated_priced_cost": "0.25"},
+    ]
+    findings = _by_rule(
+        run_detection(ScriptedExecutor(responses), lookback_days=30, thresholds=Thresholds())
+    )
+    assert findings["interactive_daily_spike"].status == NOT_FIRED
+
+
+def test_job_duration_outlier_needs_min_samples():
+    responses = _responses()
+    responses["detection_job_run_stats"] = [
+        {
+            "job_id": "20",
+            "runs": 6,
+            "failed_runs": 0,
+            "avg_duration_seconds": "100.0",
+            "max_duration_seconds": "500.0",
+        }
+    ]
+    findings = _by_rule(run_detection(ScriptedExecutor(responses), lookback_days=30))
+    assert findings["job_duration_outlier"].status == FIRED
+    assert findings["job_duration_outlier"].resource == "20"
+
+
+def test_every_rule_query_is_tagged_and_lookback_validated():
+    from cost_guard.detection.sql import rule_statements
+
+    for _name, statement in rule_statements(30):
+        check_id_from(statement)  # raises when the tag is missing

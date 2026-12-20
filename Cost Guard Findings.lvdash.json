@@ -1,0 +1,917 @@
+{
+  "datasets": [
+    {
+      "name": "findings",
+      "displayName": "Findings (latest run)",
+      "config": {
+        "version": "1.1",
+        "source": "SELECT rule_id, workload, resource, status, severity, evidence, estimated_impact, recommended_action FROM workspace.cost_guard.findings_report_v1 WHERE run_at = (SELECT MAX(run_at) FROM workspace.cost_guard.findings_report_v1)",
+        "dimensions": [
+          {
+            "name": "Rule",
+            "expr": "rule_id"
+          },
+          {
+            "name": "Workload",
+            "expr": "workload"
+          },
+          {
+            "name": "Resource",
+            "expr": "resource"
+          },
+          {
+            "name": "Status",
+            "expr": "status"
+          },
+          {
+            "name": "Severity",
+            "expr": "severity"
+          },
+          {
+            "name": "Evidence",
+            "expr": "evidence"
+          },
+          {
+            "name": "Impact",
+            "expr": "estimated_impact"
+          },
+          {
+            "name": "Action",
+            "expr": "recommended_action"
+          }
+        ],
+        "measures": [
+          {
+            "name": "Findings",
+            "expr": "COUNT(*)"
+          },
+          {
+            "name": "Fired",
+            "expr": "COUNT(*) FILTER (WHERE status = 'fired')"
+          }
+        ]
+      }
+    },
+    {
+      "name": "billing_cost",
+      "displayName": "Estimated billing cost (30d, list price)",
+      "config": {
+        "version": "1.1",
+        "source": "SELECT usage_date, billing_origin_product, sku_name, usage_quantity, estimated_effective_list_cost FROM workspace.cost_guard.vw_estimated_billing_cost WHERE usage_date >= CURRENT_DATE() - INTERVAL 30 DAYS",
+        "dimensions": [
+          {
+            "name": "Usage Date",
+            "expr": "usage_date"
+          },
+          {
+            "name": "Product",
+            "expr": "billing_origin_product"
+          },
+          {
+            "name": "SKU",
+            "expr": "sku_name"
+          }
+        ],
+        "measures": [
+          {
+            "name": "Estimated Cost",
+            "expr": "SUM(estimated_effective_list_cost)",
+            "format": {
+              "type": "currency",
+              "currencyCode": "USD",
+              "decimalPlaces": {
+                "type": "exact",
+                "places": 2.0
+              }
+            }
+          },
+          {
+            "name": "Usage Quantity",
+            "expr": "SUM(usage_quantity)"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unpriced",
+      "displayName": "Unpriced usage (30d)",
+      "config": {
+        "version": "1.1",
+        "source": "SELECT sku_name, usage_unit, usage_quantity FROM workspace.cost_guard.vw_billing_unpriced_usage WHERE usage_date >= CURRENT_DATE() - INTERVAL 30 DAYS",
+        "dimensions": [
+          {
+            "name": "SKU",
+            "expr": "sku_name"
+          },
+          {
+            "name": "Unit",
+            "expr": "usage_unit"
+          }
+        ],
+        "measures": [
+          {
+            "name": "Records",
+            "expr": "COUNT(*)"
+          },
+          {
+            "name": "Unpriced Quantity",
+            "expr": "SUM(usage_quantity)"
+          }
+        ]
+      }
+    },
+    {
+      "name": "coverage",
+      "displayName": "Coverage (latest run)",
+      "queryLines": [
+        "SELECT workload, level, object_name, status, can_analyse, row_count, detail, next_step\n",
+        "FROM workspace.cost_guard.coverage_report_v1\n",
+        "WHERE run_at = (SELECT MAX(run_at) FROM workspace.cost_guard.coverage_report_v1)"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "findings",
+      "displayName": "Findings",
+      "layout": [
+        {
+          "widget": {
+            "name": "title_findings",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Cost Guard findings\n",
+                "Detection results from the latest run. Cost figures are indicative list prices, not invoices. Missing telemetry is never shown as zero.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "counter_fired",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "findings",
+                  "fields": [
+                    {
+                      "name": "fired_count",
+                      "expression": "MEASURE(`Fired`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Fired findings",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "fired_count",
+                  "displayName": "Fired findings",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "counter_total",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "findings",
+                  "fields": [
+                    {
+                      "name": "total_count",
+                      "expression": "MEASURE(`Findings`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Findings evaluated",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "total_count",
+                  "displayName": "Findings evaluated",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "counter_cost",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "billing_cost",
+                  "fields": [
+                    {
+                      "name": "est_cost",
+                      "expression": "MEASURE(`Estimated Cost`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Estimated list cost (30d)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "est_cost",
+                  "displayName": "Estimated list cost",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "counter_unpriced",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "unpriced",
+                  "fields": [
+                    {
+                      "name": "unpriced_qty",
+                      "expression": "MEASURE(`Unpriced Quantity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Unpriced usage (30d)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "unpriced_qty",
+                  "displayName": "Unpriced quantity",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_fired_by_rule",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "findings",
+                  "fields": [
+                    {
+                      "name": "rule",
+                      "expression": "`Rule`"
+                    },
+                    {
+                      "name": "fired",
+                      "expression": "MEASURE(`Fired`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Fired findings by rule",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "rule",
+                  "displayName": "Rule",
+                  "scale": {
+                    "type": "categorical",
+                    "categorySize": {
+                      "type": "number-of-categories",
+                      "number": 12
+                    },
+                    "sort": {
+                      "by": "measure-reversed",
+                      "measure": {
+                        "fieldName": "fired"
+                      }
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "fired",
+                  "displayName": "Fired findings",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_by_severity",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "findings",
+                  "fields": [
+                    {
+                      "name": "severity",
+                      "expression": "`Severity`"
+                    },
+                    {
+                      "name": "total",
+                      "expression": "MEASURE(`Findings`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Findings by severity (latest run)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "severity",
+                  "displayName": "Severity",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "measure-reversed",
+                      "measure": {
+                        "fieldName": "total"
+                      }
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "total",
+                  "displayName": "Findings",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 5,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "table_findings",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "findings",
+                  "fields": [
+                    {
+                      "name": "rule",
+                      "expression": "`Rule`"
+                    },
+                    {
+                      "name": "resource",
+                      "expression": "`Resource`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`Severity`"
+                    },
+                    {
+                      "name": "workload",
+                      "expression": "`Workload`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`Status`"
+                    },
+                    {
+                      "name": "evidence",
+                      "expression": "`Evidence`"
+                    },
+                    {
+                      "name": "action",
+                      "expression": "`Action`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Findings detail (latest run)",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "rule",
+                    "displayName": "Rule"
+                  },
+                  {
+                    "fieldName": "resource",
+                    "displayName": "Resource"
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Severity"
+                  },
+                  {
+                    "fieldName": "workload",
+                    "displayName": "Workload"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Status"
+                  },
+                  {
+                    "fieldName": "evidence",
+                    "displayName": "Evidence"
+                  },
+                  {
+                    "fieldName": "action",
+                    "displayName": "Recommended action"
+                  }
+                ],
+                "rowOrder": [
+                  {
+                    "by": "column",
+                    "field": {
+                      "index": 0
+                    }
+                  }
+                ]
+              },
+              "displayRowNumbers": true,
+              "rowsPerPage": 25,
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 12,
+            "height": 8
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "cost_coverage",
+      "displayName": "Cost & coverage",
+      "layout": [
+        {
+          "widget": {
+            "name": "title_cost",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Cost & coverage\n",
+                "Estimated list cost over the last 30 days and workspace telemetry coverage. Unpriced quantity is unknown cost, not zero.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "line_daily_cost",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "billing_cost",
+                  "fields": [
+                    {
+                      "name": "usage_day",
+                      "expression": "`Usage Date`"
+                    },
+                    {
+                      "name": "cost",
+                      "expression": "MEASURE(`Estimated Cost`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "title": "Daily estimated list cost (30d)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "usage_day",
+                  "displayName": "Date",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "cost",
+                  "displayName": "Estimated cost",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 8,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_cost_by_product",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "billing_cost",
+                  "fields": [
+                    {
+                      "name": "product",
+                      "expression": "`Product`"
+                    },
+                    {
+                      "name": "cost",
+                      "expression": "MEASURE(`Estimated Cost`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Cost by product (30d)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "product",
+                  "displayName": "Product",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "measure-reversed",
+                      "measure": {
+                        "fieldName": "cost"
+                      }
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "cost",
+                  "displayName": "Estimated cost",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "table_unpriced",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "unpriced",
+                  "fields": [
+                    {
+                      "name": "sku",
+                      "expression": "`SKU`"
+                    },
+                    {
+                      "name": "unit",
+                      "expression": "`Unit`"
+                    },
+                    {
+                      "name": "records",
+                      "expression": "MEASURE(`Records`)"
+                    },
+                    {
+                      "name": "quantity",
+                      "expression": "MEASURE(`Unpriced Quantity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Unpriced SKUs (30d)",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "sku",
+                    "displayName": "SKU"
+                  },
+                  {
+                    "fieldName": "unit",
+                    "displayName": "Unit"
+                  },
+                  {
+                    "fieldName": "records",
+                    "displayName": "Records"
+                  },
+                  {
+                    "fieldName": "quantity",
+                    "displayName": "Unpriced quantity"
+                  }
+                ],
+                "rowOrder": [
+                  {
+                    "by": "column-reversed",
+                    "field": {
+                      "index": 3
+                    }
+                  }
+                ]
+              },
+              "displayRowNumbers": false,
+              "rowsPerPage": 10,
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 4,
+            "height": 7
+          }
+        },
+        {
+          "widget": {
+            "name": "table_coverage",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "coverage",
+                  "fields": [
+                    {
+                      "name": "workload",
+                      "expression": "`workload`"
+                    },
+                    {
+                      "name": "object_name",
+                      "expression": "`object_name`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "can_analyse",
+                      "expression": "`can_analyse`"
+                    },
+                    {
+                      "name": "row_count",
+                      "expression": "`row_count`"
+                    },
+                    {
+                      "name": "detail",
+                      "expression": "`detail`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Workspace coverage (latest probe)",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "workload",
+                    "displayName": "Workload"
+                  },
+                  {
+                    "fieldName": "object_name",
+                    "displayName": "Object"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Status"
+                  },
+                  {
+                    "fieldName": "can_analyse",
+                    "displayName": "Can analyse"
+                  },
+                  {
+                    "fieldName": "row_count",
+                    "displayName": "Rows"
+                  },
+                  {
+                    "fieldName": "detail",
+                    "displayName": "Detail"
+                  }
+                ],
+                "rowOrder": [
+                  {
+                    "by": "column",
+                    "field": {
+                      "index": 0
+                    }
+                  }
+                ]
+              },
+              "displayRowNumbers": true,
+              "rowsPerPage": 25,
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 8,
+            "width": 8,
+            "height": 7
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ]
+}
