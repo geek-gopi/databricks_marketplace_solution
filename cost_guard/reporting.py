@@ -1,0 +1,43 @@
+"""Text rendering for notebook output."""
+
+from __future__ import annotations
+
+from cost_guard.models import CoverageReport, ReportRow
+
+
+def seed_rows(report: CoverageReport) -> list[ReportRow]:
+    return [row for row in report.workloads if row.seed_path]
+
+
+def stringify_rows(rows: list[dict]) -> list[dict[str, str]]:
+    """Make Spark display deterministic and keep None visible as a blank, not a zero."""
+    if not rows:
+        return [{"info": "query returned no rows"}]
+    keys: list[str] = []
+    for row in rows:
+        for key in row:
+            if key not in keys:
+                keys.append(str(key))
+    rendered: list[dict[str, str]] = []
+    for row in rows:
+        rendered.append({key: "" if row.get(key) is None else str(row.get(key)) for key in keys})
+    return rendered
+
+
+def format_text(report: CoverageReport) -> str:
+    lines = [
+        f"Cost Guard coverage, {report.lookback_days}-day lookback, generated {report.generated_at}",
+        "",
+        "Workloads",
+    ]
+    for row in report.workloads:
+        analyse = "can analyse" if row.can_analyse else "cannot analyse yet"
+        lines.append(f"- {row.workload}: {row.status} ({analyse}). {row.detail}")
+        lines.append(f"  Next: {row.next_step}")
+        if row.seed_path:
+            lines.append(f"  Seed: {row.seed_path}")
+    lines.extend(["", "Evidence"])
+    for row in report.evidence:
+        count = "unknown" if row.row_count is None else str(row.row_count)
+        lines.append(f"- {row.object_name or row.check_id}: {row.status}, rows={count}. {row.detail}")
+    return "\n".join(lines)

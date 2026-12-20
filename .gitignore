@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+data/*.sqlite
+_extract_nb.py
+_nb_extract.txt
+03_cost_guard_billing_analysis..html

@@ -1,0 +1,64 @@
+# Databricks Cost Guard
+
+Workspace coverage and billing analysis for the Cost Guard POC. It answers three questions in the workspace you run it in:
+
+- Which of the charter workloads have telemetry that can be analysed?
+- Which objects are missing, denied, or empty?
+- Which of those gaps are fixed by creating a small workflow, and which are platform limits?
+
+Detection rules and cluster termination are not in this pass. Run the coverage notebook before writing those rules.
+
+## What the billing notebook already showed
+
+`system.billing.usage` and `system.billing.list_prices` are readable in this Free Edition workspace. The extract contained interactive serverless notebook usage, a small amount of job usage, storage, networking, and a Genie SKU with no list price. It did not show classic cluster ids, SQL warehouse ids, or pipeline ids. This project does not treat that absence as zero cost. The coverage notebook checks the other system tables directly, because they were not part of that notebook.
+
+The HTML export of that notebook contains account and identity values. Keep it out of a shared remote if other people will clone the repository.
+
+## Run it in Databricks
+
+1. Push this folder to Git and add the repo in Databricks (Repos or Git folder).
+2. Open `notebooks/01_workspace_coverage` and run it top to bottom.
+3. Open `notebooks/02_billing_views` when you want the `cost_guard` views created or replaced.
+4. Open `notebooks/03_billing_analysis` for the SKU, product, and daily breakdown.
+
+Set the `lookback_days` widget before running notebooks 01 and 03. The default is 30. No token or workspace URL is stored in the code. The notebooks use the identity of the person who runs them.
+
+The coverage notebook appends `cost_guard.coverage_report_v1` when the current catalog allows it. The on-screen tables are the result even if that write is denied.
+
+## How to read the workload rows
+
+| Status | Meaning |
+| --- | --- |
+| `analyzable` | The telemetry needed for a first detector is present. |
+| `partial` | Some of the telemetry is present. The `next_step` says what is still blocked. |
+| `not_observed` | The read succeeded and this lookback has no rows for that workload. |
+| `outside_lookback` | Rows exist outside the selected window. Widen the lookback before seeding anything. |
+| `not_accessible` | The system table or permission is missing. Do not create that platform table. |
+| `insufficient_data` | A field could not be validated. It is not counted as zero. |
+| `informational` | Billing shows the product. This POC has no detector for it. |
+
+`can_analyse=true` on a `partial` row means the available part can be analysed. It does not mean every rule for that workload is ready.
+
+A seed path is set only when creating a workflow can produce telemetry this workspace can record:
+
+- No interactive or notebook billing: run `notebooks/seeds/04_notebook_touch`.
+- No job billing: create one job that runs `notebooks/seeds/01_job_touch` and run it once.
+- No SQL billing, and you can create a SQL warehouse: run `notebooks/seeds/02_sql_touch.sql` in the SQL editor on that warehouse.
+- Pipeline timeline exists and is empty: follow `notebooks/seeds/03_pipeline_ui`.
+
+Do not seed a classic cluster termination test from this report. Free Edition often has no classic all-purpose cluster, and this probe does not prove an idle timestamp even when cluster rows exist.
+
+## Billing rules
+
+The price match is the one already confirmed in the workspace: same `cloud`, `sku_name`, and `usage_unit`, `usage_end_time >= price_start_time`, and `price_end_time` is null or `usage_end_time < price_end_time`. Overlapping price rows are reduced to one match per usage record. All `record_type` values are kept. Unpriced SKUs stay in `cost_guard.vw_billing_unpriced_usage` with their quantity and no invented rate. `estimated_priced_effective_list_cost` is list price, not an invoice.
+
+## Local tests
+
+From this folder, with Python 3.11 or newer:
+
+```bash
+python -m pip install pytest
+python -m pytest
+```
+
+The tests use a scripted SQL executor. They do not connect to Databricks.
