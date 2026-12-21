@@ -51,3 +51,21 @@ class DetectionReport:
 
     def as_dicts(self) -> list[dict[str, str]]:
         return [finding.as_dict() for finding in self.findings]
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    """Rule thresholds. Passed into every rule evaluate function."""
+
+    expensive_query_ms: int = 600_000
+    expensive_read_bytes: int = 1_073_741_824
+    spike_factor: float = 3.0
+    spike_min_usage: float = 1.0
+    job_retry_runs: int = 5
+    job_min_samples: int = 5
+    job_duration_factor: float = 3.0
+    scan_min_read_bytes: int = 1_073_741_824
+    scan_output_ratio: float = 1000.0
+    job_spike_min_usage: float = 0.05
+    pipeline_spike_min_usage: float = 0.05
+

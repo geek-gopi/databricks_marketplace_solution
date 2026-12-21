@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any
 
+from cost_guard import statuses
 from cost_guard.billing.sql import product_usage_sql, record_type_sql, unpriced_sql
 from cost_guard.catalog import TABLES, TableSpec
 from cost_guard.coverage.assess import assess_workloads, evidence_rows
@@ -24,12 +25,12 @@ from cost_guard.coverage.sql import (
     window_stats_sql,
 )
 from cost_guard.models import CoverageReport, ProbeFacts, ProductUsage, TableFact, UnpricedSku
-from cost_guard.sqlutil import classify_sql_error, short_error, validated_lookback_days
-
-
-class SqlExecutor(Protocol):
-    def query(self, statement: str) -> list[dict[str, Any]]:
-        """Run a SELECT and return rows as dictionaries."""
+from cost_guard.sqlutil import (
+    SqlExecutor,
+    classify_sql_error,
+    short_error,
+    validated_lookback_days,
+)
 
 
 def run_coverage(
@@ -89,27 +90,24 @@ def _session(executor: SqlExecutor) -> tuple[str, str]:
     try:
         rows = executor.query(session_sql())
     except Exception as exc:
-        if classify_sql_error(exc) == "field_missing":
-            return _session_user_only(executor, exc)
-        try:
-            return _session_user_only(executor, exc)
-        except Exception:
-            return "error", short_error(exc)
+        # Any failure falls back the same way: retry with the user-only
+        # probe, which reports the original error when that also fails.
+        return _session_user_only(executor, exc)
     if not rows:
-        return "error", "The session query returned no row."
+        return statuses.ERROR, "The session query returned no row."
     row = rows[0]
     user = row.get("current_user") or "unknown"
     catalog = row.get("current_catalog") or "unknown"
-    return "ok", f"current_user={user}; current_catalog={catalog}"
+    return statuses.OK, f"current_user={user}; current_catalog={catalog}"
 
 
 def _session_user_only(executor: SqlExecutor, first_error: BaseException) -> tuple[str, str]:
     try:
         rows = executor.query(session_user_only_sql())
     except Exception as exc:
-        return "error", short_error(exc)
+        return statuses.ERROR, short_error(exc)
     user = rows[0].get("current_user") if rows else "unknown"
-    return "partial", f"current_user={user}; current_catalog unavailable ({short_error(first_error)})"
+    return statuses.PARTIAL, f"current_user={user}; current_catalog unavailable ({short_error(first_error)})"
 
 
 def _inventory(
@@ -133,7 +131,7 @@ def _inventory(
             f"Found {len(names)} system tables. Column inventory failed: {short_error(exc)}. "
             "Freshness columns are used only where a billing column was already validated."
         )
-        return "partial", detail, names, None
+        return statuses.PARTIAL, detail, names, None
     columns = {}
     for row in column_rows:
         schema = row.get("table_schema")
@@ -143,7 +141,7 @@ def _inventory(
             continue
         key = f"system.{str(schema).lower()}.{str(table).lower()}"
         columns.setdefault(key, set()).add(str(column).lower())
-    return "ok", f"Found {len(names)} system tables and column metadata.", names, columns
+    return statuses.OK, f"Found {len(names)} system tables and column metadata.", names, columns
 
 
 def _probe_table(
@@ -156,7 +154,7 @@ def _probe_table(
 ) -> TableFact:
     if inventory is not None and spec.name not in inventory:
         return TableFact(
-            status="not_found",
+            status=statuses.NOT_FOUND,
             sample_rows=0,
             row_count=None,
             count_capped=False,
@@ -178,7 +176,7 @@ def _probe_table(
         )
     if not sample:
         return TableFact(
-            status="empty",
+            status=statuses.EMPTY,
             sample_rows=0,
             row_count=0,
             count_capped=False,
@@ -205,7 +203,7 @@ def _probe_table(
         stats = executor.query(statement)
     except Exception as exc:
         return TableFact(
-            status="ok",
+            status=statuses.OK,
             sample_rows=1,
             row_count=None,
             count_capped=False,
@@ -220,7 +218,7 @@ def _probe_table(
     max_time = None if row.get("max_time") is None else str(row.get("max_time"))
     if capped:
         return TableFact(
-            status="ok",
+            status=statuses.OK,
             sample_rows=1,
             row_count=row_count,
             count_capped=True,
@@ -230,7 +228,7 @@ def _probe_table(
         )
     if spec.count_mode == "window" and row_count == 0:
         return TableFact(
-            status="outside_lookback",
+            status=statuses.OUTSIDE_LOOKBACK,
             sample_rows=1,
             row_count=0,
             count_capped=False,
@@ -239,7 +237,7 @@ def _probe_table(
             detail=f"Rows exist, and none fall inside the {lookback_days}-day lookback.",
         )
     return TableFact(
-        status="ok",
+        status=statuses.OK,
         sample_rows=1,
         row_count=row_count,
         count_capped=False,
@@ -266,10 +264,10 @@ def _products(
     lookback_days: int,
     usage: TableFact,
 ) -> tuple[list[ProductUsage] | None, str, str, str, str]:
-    if usage.status == "empty":
-        return [], "empty", "Billing usage returned no rows.", "ok", "not_evaluated"
-    if usage.status != "ok":
-        return None, "skipped", usage.detail, "not_evaluated", "not_evaluated"
+    if usage.status == statuses.EMPTY:
+        return [], statuses.EMPTY, "Billing usage returned no rows.", statuses.OK, statuses.NOT_EVALUATED
+    if usage.status != statuses.OK:
+        return None, statuses.SKIPPED, usage.detail, statuses.NOT_EVALUATED, statuses.NOT_EVALUATED
     attempts = (
         {"identifiers": True, "serverless": True},
         {"identifiers": True, "serverless": False},
@@ -284,17 +282,17 @@ def _products(
             )
         except Exception as exc:
             last_error = short_error(exc)
-            if classify_sql_error(exc) != "field_missing":
-                return None, "failed", last_error, "not_evaluated", "not_evaluated"
+            if classify_sql_error(exc) != statuses.FIELD_MISSING:
+                return None, statuses.FAILED, last_error, statuses.NOT_EVALUATED, statuses.NOT_EVALUATED
             continue
         return (
             parsed,
-            "ok",
+            statuses.OK,
             "",
-            "ok" if attempt["identifiers"] else "not_evaluated",
-            "ok" if attempt["serverless"] else "not_evaluated",
+            statuses.OK if attempt["identifiers"] else statuses.NOT_EVALUATED,
+            statuses.OK if attempt["serverless"] else statuses.NOT_EVALUATED,
         )
-    return None, "failed", last_error, "not_evaluated", "not_evaluated"
+    return None, statuses.FAILED, last_error, statuses.NOT_EVALUATED, statuses.NOT_EVALUATED
 
 
 def _parse_products(rows: list[dict[str, Any]], *, identifiers: bool, serverless: bool) -> list[ProductUsage]:
@@ -328,12 +326,12 @@ def _required_int(row: dict[str, Any], key: str) -> int:
 def _unpriced(
     executor: SqlExecutor, lookback_days: int, usage: TableFact
 ) -> tuple[list[UnpricedSku] | None, str, str]:
-    if usage.status != "ok":
-        return None, "skipped", usage.detail
+    if usage.status != statuses.OK:
+        return None, statuses.SKIPPED, usage.detail
     try:
         rows = executor.query(unpriced_sql(lookback_days))
     except Exception as exc:
-        return None, "failed", short_error(exc)
+        return None, statuses.FAILED, short_error(exc)
     return (
         [
             UnpricedSku(
@@ -344,7 +342,7 @@ def _unpriced(
             )
             for row in rows
         ],
-        "ok",
+        statuses.OK,
         "",
     )
 
@@ -352,10 +350,10 @@ def _unpriced(
 def _record_types(
     executor: SqlExecutor, lookback_days: int, usage: TableFact
 ) -> tuple[list[tuple[str, int]] | None, str]:
-    if usage.status != "ok":
-        return None, "skipped"
+    if usage.status != statuses.OK:
+        return None, statuses.SKIPPED
     try:
         rows = executor.query(record_type_sql(lookback_days))
     except Exception as exc:
         return None, classify_sql_error(exc)
-    return [(str(row.get("record_type") or "UNKNOWN"), int(row["records"])) for row in rows], "ok"
+    return [(str(row.get("record_type") or "UNKNOWN"), int(row["records"])) for row in rows], statuses.OK

@@ -3,10 +3,25 @@
 from __future__ import annotations
 
 import re
+from typing import Any, Protocol
+
+from cost_guard import statuses
 
 _CHECK_ID = re.compile(r"^[a-z0-9_.:-]+$")
 _SYSTEM_TABLE = re.compile(r"^system\.[a-z_]+\.[a-z0-9_]+$")
 _COLUMN = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+class SqlExecutor(Protocol):
+    """Anything that can run a SELECT and return rows as dictionaries.
+
+    The Spark adapter in cost_guard.runtime satisfies this protocol, and
+    so do the scripted executors in the tests. It is defined once, here,
+    instead of once per module that needs it.
+    """
+
+    def query(self, statement: str) -> list[dict[str, Any]]:
+        """Run a SELECT and return rows as dictionaries."""
 
 
 def validated_lookback_days(days: int) -> int:
@@ -53,7 +68,8 @@ def short_error(exc: BaseException, limit: int = 400) -> str:
 def classify_sql_error(exc: BaseException) -> str:
     """Map a Spark/Databricks failure onto a coverage status.
 
-    A numeric zero is never inferred from an exception.
+    A numeric zero is never inferred from an exception. The return values
+    are the named statuses in cost_guard.statuses.
     """
     message = f"{type(exc).__name__}: {exc}".upper()
     if any(
@@ -66,7 +82,7 @@ def classify_sql_error(exc: BaseException) -> str:
             "TABLE OR VIEW NOT FOUND",
         )
     ):
-        return "not_found"
+        return statuses.NOT_FOUND
     if any(
         token in message
         for token in (
@@ -77,7 +93,7 @@ def classify_sql_error(exc: BaseException) -> str:
             "INSUFFICIENT PRIVILEGES",
         )
     ):
-        return "permission_denied"
+        return statuses.PERMISSION_DENIED
     if any(
         token in message
         for token in (
@@ -89,5 +105,6 @@ def classify_sql_error(exc: BaseException) -> str:
             "NO SUCH STRUCT FIELD",
         )
     ):
-        return "field_missing"
-    return "error"
+        return statuses.FIELD_MISSING
+    return statuses.ERROR
+

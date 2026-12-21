@@ -74,32 +74,10 @@ else:
 
 # COMMAND ----------
 
+from cost_guard.reporting import save_coverage
+
 try:
-    spark.sql(
-        """
-        CREATE TABLE IF NOT EXISTS cost_guard.coverage_report_v1 (
-            run_id STRING,
-            run_at STRING,
-            level STRING,
-            check_id STRING,
-            workload STRING,
-            object_name STRING,
-            status STRING,
-            can_analyse STRING,
-            row_count STRING,
-            min_time STRING,
-            max_time STRING,
-            detail STRING,
-            next_step STRING,
-            seed_path STRING
-        )
-        """
-    )
-    stamped = []
-    run_id = report.generated_at
-    for row in report.as_dicts():
-        stamped.append({"run_id": run_id, "run_at": report.generated_at, **row})
-    spark.createDataFrame(stamped).write.mode("append").saveAsTable("cost_guard.coverage_report_v1")
+    save_coverage(spark, report)
     print("Appended cost_guard.coverage_report_v1")
 except Exception as exc:
     print("Coverage results are shown above. The report table was not written.")

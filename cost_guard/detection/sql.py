@@ -14,14 +14,41 @@ from cost_guard.sqlutil import tagged, validated_lookback_days
 def job_run_stats_sql(lookback_days: int) -> str:
     days = validated_lookback_days(lookback_days)
     body = f"""
+WITH run_slices AS (
+    SELECT
+        CAST(job_id AS STRING) AS job_id,
+        CAST(run_id AS STRING) AS run_id,
+        result_state,
+        run_duration_seconds,
+        period_end_time
+    FROM system.lakeflow.job_run_timeline
+    WHERE period_end_time >= current_timestamp() - INTERVAL {days} DAYS
+),
+run_terminal AS (
+    -- The timeline emits one row per period slice and result_state is only
+    -- set on the slice that ends the run. Keep one row per run so a long
+    -- run is not counted once per slice.
+    SELECT
+        job_id,
+        run_id,
+        result_state,
+        run_duration_seconds
+    FROM run_slices
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY job_id, run_id
+        ORDER BY CASE WHEN result_state IS NOT NULL THEN 0 ELSE 1 END, period_end_time DESC
+    ) = 1
+)
 SELECT
-    CAST(job_id AS STRING) AS job_id,
-    COUNT(*) AS runs,
-    SUM(CASE WHEN result_state IN ('FAILED', 'TIMEDOUT', 'ERROR', 'INTERNAL_ERROR') THEN 1 ELSE 0 END) AS failed_runs,
+    job_id,
+    COUNT(DISTINCT run_id) AS runs,
+    -- Documented result_state values are SUCCEEDED, FAILED, SKIPPED,
+    -- CANCELLED, TIMED_OUT, ERROR, BLOCKED (or NULL). Only the
+    -- unsuccessful terminal states count as failed runs.
+    SUM(CASE WHEN result_state IN ('FAILED', 'TIMED_OUT', 'ERROR') THEN 1 ELSE 0 END) AS failed_runs,
     CAST(AVG(run_duration_seconds) AS STRING) AS avg_duration_seconds,
     CAST(MAX(run_duration_seconds) AS STRING) AS max_duration_seconds
-FROM system.lakeflow.job_run_timeline
-WHERE period_end_time >= current_timestamp() - INTERVAL {days} DAYS
+FROM run_terminal
 GROUP BY job_id
 ORDER BY failed_runs DESC, runs DESC
 """
@@ -103,6 +130,7 @@ def classic_clusters_sql() -> str:
     body = """
 SELECT 1 AS row_present
 FROM system.compute.clusters
+WHERE delete_time IS NULL
 LIMIT 1
 """
     return tagged("detection_classic_clusters", body)
@@ -112,6 +140,7 @@ def warehouses_sql() -> str:
     body = """
 SELECT 1 AS row_present
 FROM system.compute.warehouses
+WHERE delete_time IS NULL
 LIMIT 1
 """
     return tagged("detection_warehouses", body)
@@ -128,11 +157,23 @@ LIMIT 1
 
 def cluster_auto_termination_sql() -> str:
     body = """
+WITH live_cluster_config AS (
+    -- The clusters table is a slow-changing dimension: one row per config
+    -- change, deleted clusters included. Keep only live clusters and their
+    -- latest configuration so deleted clusters and old settings are not flagged.
+    SELECT
+        CAST(cluster_id AS STRING) AS cluster_id,
+        COALESCE(cluster_name, '') AS cluster_name,
+        auto_termination_minutes
+    FROM system.compute.clusters
+    WHERE delete_time IS NULL
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY cluster_id ORDER BY create_time DESC) = 1
+)
 SELECT
-    CAST(cluster_id AS STRING) AS cluster_id,
-    COALESCE(cluster_name, '') AS cluster_name,
+    cluster_id,
+    cluster_name,
     auto_termination_minutes
-FROM system.compute.clusters
+FROM live_cluster_config
 WHERE auto_termination_minutes IS NULL OR auto_termination_minutes <= 0
 ORDER BY cluster_id
 """
@@ -141,11 +182,22 @@ ORDER BY cluster_id
 
 def warehouse_auto_stop_sql() -> str:
     body = """
+WITH live_warehouse_config AS (
+    -- The warehouses table is a snapshot per configuration change, deleted
+    -- warehouses included. Keep only live warehouses and their latest settings.
+    SELECT
+        CAST(warehouse_id AS STRING) AS warehouse_id,
+        COALESCE(warehouse_name, '') AS warehouse_name,
+        auto_stop_minutes
+    FROM system.compute.warehouses
+    WHERE delete_time IS NULL
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY warehouse_id ORDER BY change_time DESC) = 1
+)
 SELECT
-    CAST(warehouse_id AS STRING) AS warehouse_id,
-    COALESCE(warehouse_name, '') AS warehouse_name,
+    warehouse_id,
+    warehouse_name,
     auto_stop_minutes
-FROM system.compute.warehouses
+FROM live_warehouse_config
 WHERE auto_stop_minutes IS NULL OR auto_stop_minutes <= 0
 ORDER BY warehouse_id
 """

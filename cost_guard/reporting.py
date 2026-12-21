@@ -1,8 +1,10 @@
-"""Text rendering for notebook output."""
+"""Text rendering and report persistence for notebook output."""
 
 from __future__ import annotations
 
-from cost_guard.detection.models import DetectionReport
+from typing import Any
+
+from cost_guard.detection.models import FIRED, DetectionReport
 from cost_guard.models import CoverageReport, ReportRow
 
 
@@ -52,12 +54,65 @@ def format_findings_text(report: DetectionReport) -> str:
         "",
     ]
     for finding in report.findings:
-        marker = "*" if finding.status == "fired" else "-"
+        marker = "*" if finding.status == FIRED else "-"
         body = finding.evidence or finding.detail
         lines.append(f"{marker} {finding.rule_id} [{finding.status}] resource={finding.resource or 'n/a'}: {body}")
-        if finding.status == "fired":
+        if finding.status == FIRED:
             lines.append(f"    action: {finding.recommended_action}")
             lines.append(f"    impact: {finding.estimated_impact}")
         if finding.next_step:
             lines.append(f"    next: {finding.next_step}")
     return "\n".join(lines)
+
+
+FINDINGS_TABLE = "cost_guard.findings_report_v1"
+COVERAGE_TABLE = "cost_guard.coverage_report_v1"
+
+_FINDINGS_COLUMNS = """run_id STRING,
+    run_at STRING,
+    rule_id STRING,
+    workload STRING,
+    resource STRING,
+    status STRING,
+    severity STRING,
+    evidence STRING,
+    estimated_impact STRING,
+    recommended_action STRING,
+    detail STRING,
+    next_step STRING"""
+
+_COVERAGE_COLUMNS = """run_id STRING,
+    run_at STRING,
+    level STRING,
+    check_id STRING,
+    workload STRING,
+    object_name STRING,
+    status STRING,
+    can_analyse STRING,
+    row_count STRING,
+    min_time STRING,
+    max_time STRING,
+    detail STRING,
+    next_step STRING,
+    seed_path STRING"""
+
+
+def stamped_rows(report: Any) -> list[dict[str, str]]:
+    """Prefix every report row with the run identity so appends stay traceable."""
+    return [{"run_id": report.generated_at, "run_at": report.generated_at, **row} for row in report.as_dicts()]
+
+
+def save_report(spark: Any, table: str, columns: str, report: Any) -> None:
+    """Create the report table when needed and append this run's rows."""
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {table} ({columns})")
+    spark.createDataFrame(stamped_rows(report)).write.mode("append").saveAsTable(table)
+
+
+def save_findings(spark: Any, report: DetectionReport) -> None:
+    """Persist a detection run to cost_guard.findings_report_v1."""
+    save_report(spark, FINDINGS_TABLE, _FINDINGS_COLUMNS, report)
+
+
+def save_coverage(spark: Any, report: CoverageReport) -> None:
+    """Persist a coverage run to cost_guard.coverage_report_v1."""
+    save_report(spark, COVERAGE_TABLE, _COVERAGE_COLUMNS, report)

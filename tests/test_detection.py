@@ -174,6 +174,41 @@ def test_every_rule_query_is_tagged_and_lookback_validated():
         check_id_from(statement)  # raises when the tag is missing
 
 
+def test_timeline_slices_and_deleted_inventory_are_not_miscounted():
+    from cost_guard.detection.sql import (
+        classic_clusters_sql,
+        cluster_auto_termination_sql,
+        job_run_stats_sql,
+        warehouse_auto_stop_sql,
+        warehouses_sql,
+    )
+
+    job_sql = job_run_stats_sql(30)
+    # The timeline's result_state enum is TIMED_OUT, not TIMEDOUT.
+    assert "'TIMED_OUT'" in job_sql
+    assert "'TIMEDOUT'" not in job_sql
+    # INTERNAL_ERROR is not a documented result_state value; only real
+    # terminal states are counted as failures.
+    assert "'INTERNAL_ERROR'" not in job_sql
+    # One row per run, not one per period slice, so a long run is not
+    # counted several times.
+    assert "PARTITION BY job_id, run_id" in job_sql
+    assert "COUNT(DISTINCT run_id)" in job_sql
+
+    # Clusters and warehouses are slow-changing inventory tables: only live
+    # resources with their latest configuration can be violations.
+    cluster_sql = cluster_auto_termination_sql()
+    assert "delete_time IS NULL" in cluster_sql
+    assert "PARTITION BY cluster_id" in cluster_sql
+
+    warehouse_sql = warehouse_auto_stop_sql()
+    assert "delete_time IS NULL" in warehouse_sql
+    assert "PARTITION BY warehouse_id" in warehouse_sql
+
+    assert "delete_time IS NULL" in classic_clusters_sql()
+    assert "delete_time IS NULL" in warehouses_sql()
+
+
 def test_new_de_workload_rules_fire_on_evidence():
     responses = _responses()
     responses["detection_classic_clusters"] = [{"row_present": 1}]

@@ -7,6 +7,7 @@ statuses and neither one is a cost of zero.
 
 from __future__ import annotations
 
+from cost_guard import statuses
 from cost_guard.catalog import CHARTER_WORKLOADS, TABLES
 from cost_guard.models import ProbeFacts, ReportRow, TableFact
 
@@ -52,7 +53,7 @@ def _table(facts: ProbeFacts, name: str) -> TableFact:
     fact = facts.tables.get(name)
     if fact is None:
         return TableFact(
-            status="error",
+            status=statuses.ERROR,
             sample_rows=0,
             row_count=None,
             count_capped=False,
@@ -70,7 +71,7 @@ def _product_records(facts: ProbeFacts, predicate) -> int | None:
 
 
 def _identifier_sum(facts: ProbeFacts, field: str) -> int | None:
-    if facts.identifier_status != "ok":
+    if facts.identifier_status != statuses.OK:
         return None
     if not facts.products:
         return 0
@@ -92,11 +93,11 @@ def _is_pipeline_product(name: str) -> bool:
 
 def _usage_blocked_reason(facts: ProbeFacts) -> str | None:
     usage = _table(facts, "system.billing.usage")
-    if facts.products_status == "failed":
+    if facts.products_status == statuses.FAILED:
         return facts.products_detail or "The billing product aggregate failed."
-    if usage.status in {"permission_denied", "not_found", "error"}:
+    if usage.status in {statuses.PERMISSION_DENIED, statuses.NOT_FOUND, statuses.ERROR}:
         return usage.detail
-    if usage.status == "outside_lookback":
+    if usage.status == statuses.OUTSIDE_LOOKBACK:
         return usage.detail
     return None
 
@@ -105,7 +106,7 @@ def _outside(workload: str, facts: ProbeFacts) -> ReportRow:
     usage = _table(facts, "system.billing.usage")
     return _row(
         workload=workload,
-        status="outside_lookback",
+        status=statuses.OUTSIDE_LOOKBACK,
         can_analyse=False,
         row_count=usage.row_count,
         min_time=usage.min_time,
@@ -120,7 +121,7 @@ def _outside(workload: str, facts: ProbeFacts) -> ReportRow:
 
 def assess_workloads(facts: ProbeFacts) -> list[ReportRow]:
     usage = _table(facts, "system.billing.usage")
-    if usage.status == "outside_lookback":
+    if usage.status == statuses.OUTSIDE_LOOKBACK:
         rows = [_outside(workload, facts) for workload in CHARTER_WORKLOADS if workload != "pricing"]
         rows.insert(1, _pricing_row(facts))
         rows.extend(_dynamic_products(facts))
@@ -151,10 +152,10 @@ def _billing_row(facts: ProbeFacts) -> ReportRow:
             f" Record types in the window: {kinds}. "
             "Cost views sum every record_type so a later retraction is included."
         )
-    if usage.status == "ok":
+    if usage.status == statuses.OK:
         return _row(
             workload="billing",
-            status="analyzable",
+            status=statuses.ANALYZABLE,
             can_analyse=True,
             object_name=usage_name(),
             row_count=usage.row_count,
@@ -163,29 +164,29 @@ def _billing_row(facts: ProbeFacts) -> ReportRow:
             detail=f"Billing usage is readable inside the lookback.{record_note}",
             next_step="Use the billing views for indicative list cost. Keep unpriced SKUs unknown.",
         )
-    if usage.status == "empty":
+    if usage.status == statuses.EMPTY:
         return _row(
             workload="billing",
-            status="not_observed",
+            status=statuses.NOT_OBSERVED,
             can_analyse=False,
             object_name=usage_name(),
             row_count=0,
             detail="system.billing.usage returned no rows. This is an empty extract, not a zero-cost result.",
             next_step="Run any small notebook, job, or SQL statement, wait for billing ingestion, then probe again.",
         )
-    if usage.status == "permission_denied":
+    if usage.status == statuses.PERMISSION_DENIED:
         return _row(
             workload="billing",
-            status="not_accessible",
+            status=statuses.NOT_ACCESSIBLE,
             can_analyse=False,
             object_name=usage_name(),
             detail=usage.detail,
             next_step="Request USE CATALOG and SELECT on system.billing.usage. Do not substitute zeros.",
         )
-    if usage.status == "not_found":
+    if usage.status == statuses.NOT_FOUND:
         return _row(
             workload="billing",
-            status="not_accessible",
+            status=statuses.NOT_ACCESSIBLE,
             can_analyse=False,
             object_name=usage_name(),
             detail=usage.detail,
@@ -193,7 +194,7 @@ def _billing_row(facts: ProbeFacts) -> ReportRow:
         )
     return _row(
         workload="billing",
-        status="insufficient_data",
+        status=statuses.INSUFFICIENT_DATA,
         can_analyse=False,
         object_name=usage_name(),
         detail=usage.detail,
@@ -207,29 +208,29 @@ def usage_name() -> str:
 
 def _pricing_row(facts: ProbeFacts) -> ReportRow:
     prices = _table(facts, "system.billing.list_prices")
-    if prices.status in {"permission_denied", "not_found", "error"}:
+    if prices.status in {statuses.PERMISSION_DENIED, statuses.NOT_FOUND, statuses.ERROR}:
         return _row(
             workload="pricing",
-            status="not_accessible",
+            status=statuses.NOT_ACCESSIBLE,
             can_analyse=False,
             object_name=prices_name(),
             detail=prices.detail,
             next_step="List price is unavailable, so every cost figure stays unknown. Do not invent a DBU rate.",
         )
-    if prices.status == "empty":
+    if prices.status == statuses.EMPTY:
         return _row(
             workload="pricing",
-            status="not_observed",
+            status=statuses.NOT_OBSERVED,
             can_analyse=False,
             object_name=prices_name(),
             row_count=0,
             detail="system.billing.list_prices returned no rows.",
             next_step="Cost stays unknown until price rows are visible. Do not assign a zero rate.",
         )
-    if _table(facts, "system.billing.usage").status == "empty":
+    if _table(facts, "system.billing.usage").status == statuses.EMPTY:
         return _row(
             workload="pricing",
-            status="partial",
+            status=statuses.PARTIAL,
             can_analyse=True,
             object_name=prices_name(),
             row_count=prices.row_count,
@@ -238,10 +239,10 @@ def _pricing_row(facts: ProbeFacts) -> ReportRow:
             detail="List prices are readable. There is no usage in the lookback to price.",
             next_step="Cost of usage stays unknown until usage rows exist. Do not assign a zero rate.",
         )
-    if facts.unpriced_status != "ok":
+    if facts.unpriced_status != statuses.OK:
         return _row(
             workload="pricing",
-            status="partial",
+            status=statuses.PARTIAL,
             can_analyse=True,
             object_name=prices_name(),
             row_count=prices.row_count,
@@ -254,7 +255,7 @@ def _pricing_row(facts: ProbeFacts) -> ReportRow:
         names = ", ".join(f"{sku.sku_name} ({sku.usage_quantity} {sku.usage_unit})" for sku in facts.unpriced)
         return _row(
             workload="pricing",
-            status="partial",
+            status=statuses.PARTIAL,
             can_analyse=True,
             object_name=prices_name(),
             row_count=prices.row_count,
@@ -268,7 +269,7 @@ def _pricing_row(facts: ProbeFacts) -> ReportRow:
         )
     return _row(
         workload="pricing",
-        status="analyzable",
+        status=statuses.ANALYZABLE,
         can_analyse=True,
         object_name=prices_name(),
         row_count=prices.row_count,
@@ -285,7 +286,7 @@ def prices_name() -> str:
 
 def _interactive_row(facts: ProbeFacts) -> ReportRow:
     blocked = _usage_blocked_reason(facts)
-    if blocked and _table(facts, "system.billing.usage").status != "ok":
+    if blocked and _table(facts, "system.billing.usage").status != statuses.OK:
         return _blocked_workload("interactive_serverless", blocked)
     records = _product_records(facts, lambda name: name.upper() == "INTERACTIVE")
     if records is None:
@@ -293,7 +294,7 @@ def _interactive_row(facts: ProbeFacts) -> ReportRow:
     if records == 0:
         return _row(
             workload="interactive_serverless",
-            status="not_observed",
+            status=statuses.NOT_OBSERVED,
             can_analyse=False,
             row_count=0,
             detail="No INTERACTIVE billing rows were returned in the lookback.",
@@ -301,12 +302,12 @@ def _interactive_row(facts: ProbeFacts) -> ReportRow:
             seed_path="notebooks/seeds/04_notebook_touch.py",
         )
     serverless_note = ""
-    if facts.serverless_status == "ok":
+    if facts.serverless_status == statuses.OK:
         serverless = sum(product.serverless_records or 0 for product in facts.products or [] if product.billing_origin_product.upper() == "INTERACTIVE")
         serverless_note = f" Serverless flag covered {serverless} of {records} interactive records."
     return _row(
         workload="interactive_serverless",
-        status="analyzable",
+        status=statuses.ANALYZABLE,
         can_analyse=True,
         row_count=records,
         detail=f"Interactive billing rows are present.{serverless_note} This is serverless notebook consumption when cluster_id is empty.",
@@ -317,11 +318,11 @@ def _interactive_row(facts: ProbeFacts) -> ReportRow:
 def _classic_row(facts: ProbeFacts) -> ReportRow:
     clusters = _table(facts, "system.compute.clusters")
     cluster_ids = _identifier_sum(facts, "records_with_cluster_id")
-    table_has_rows = clusters.status == "ok" and (clusters.row_count or 0) > 0
+    table_has_rows = clusters.status == statuses.OK and (clusters.row_count or 0) > 0
     if table_has_rows or (cluster_ids or 0) > 0:
         return _row(
             workload="classic_interactive_cluster",
-            status="partial",
+            status=statuses.PARTIAL,
             can_analyse=True,
             object_name="system.compute.clusters",
             row_count=clusters.row_count if clusters.row_count is not None else cluster_ids,
@@ -334,10 +335,10 @@ def _classic_row(facts: ProbeFacts) -> ReportRow:
                 "before writing an idle rule, and keep remediation in dry-run."
             ),
         )
-    if facts.identifier_status != "ok" and clusters.status in {"not_found", "permission_denied", "error", "empty"}:
+    if facts.identifier_status != statuses.OK and clusters.status in {statuses.NOT_FOUND, statuses.PERMISSION_DENIED, statuses.ERROR, statuses.EMPTY}:
         return _row(
             workload="classic_interactive_cluster",
-            status="insufficient_data",
+            status=statuses.INSUFFICIENT_DATA,
             can_analyse=False,
             object_name="system.compute.clusters",
             detail=(
@@ -346,10 +347,10 @@ def _classic_row(facts: ProbeFacts) -> ReportRow:
             ),
             next_step="Do not treat cluster_id as zero. Validate the identifier field and the clusters table before any idle rule.",
         )
-    if clusters.status == "permission_denied":
+    if clusters.status == statuses.PERMISSION_DENIED:
         return _row(
             workload="classic_interactive_cluster",
-            status="not_accessible",
+            status=statuses.NOT_ACCESSIBLE,
             can_analyse=False,
             object_name="system.compute.clusters",
             detail=clusters.detail,
@@ -357,7 +358,7 @@ def _classic_row(facts: ProbeFacts) -> ReportRow:
         )
     return _row(
         workload="classic_interactive_cluster",
-        status="not_observed",
+        status=statuses.NOT_OBSERVED,
         can_analyse=False,
         object_name="system.compute.clusters",
         row_count=0 if cluster_ids == 0 else clusters.row_count,
@@ -379,7 +380,7 @@ def _notebook_row(facts: ProbeFacts) -> ReportRow:
     if notebook_ids is None:
         return _row(
             workload="notebooks",
-            status="insufficient_data",
+            status=statuses.INSUFFICIENT_DATA,
             can_analyse=False,
             detail="notebook_id was not validated. Missing identifiers are not counted as zero.",
             next_step="Re-run after usage_metadata.notebook_id resolves. Notebook signals share interactive billing.",
@@ -387,7 +388,7 @@ def _notebook_row(facts: ProbeFacts) -> ReportRow:
     if notebook_ids > 0:
         return _row(
             workload="notebooks",
-            status="analyzable",
+            status=statuses.ANALYZABLE,
             can_analyse=True,
             row_count=notebook_ids,
             detail="Billing rows carry notebook_id. Notebook analysis reuses interactive compute and does not need a separate execution agent.",
@@ -396,7 +397,7 @@ def _notebook_row(facts: ProbeFacts) -> ReportRow:
     if interactive:
         return _row(
             workload="notebooks",
-            status="partial",
+            status=statuses.PARTIAL,
             can_analyse=True,
             row_count=0,
             detail="Interactive billing exists and notebook_id was null on every row in the lookback.",
@@ -404,7 +405,7 @@ def _notebook_row(facts: ProbeFacts) -> ReportRow:
         )
     return _row(
         workload="notebooks",
-        status="not_observed",
+        status=statuses.NOT_OBSERVED,
         can_analyse=False,
         row_count=0,
         detail="No notebook_id was present in the lookback.",
@@ -416,23 +417,23 @@ def _notebook_row(facts: ProbeFacts) -> ReportRow:
 def _jobs_row(facts: ProbeFacts) -> ReportRow:
     timeline = _table(facts, "system.lakeflow.job_run_timeline")
     job_records = _product_records(facts, lambda name: name.upper() == "JOBS")
-    timeline_rows = timeline.status == "ok" and (timeline.row_count or 0) > 0
+    timeline_rows = timeline.status == statuses.OK and (timeline.row_count or 0) > 0
     if job_records is None and not timeline_rows:
         return _blocked_workload("jobs", facts.products_detail or _table(facts, "system.billing.usage").detail)
     if (job_records or 0) > 0 and timeline_rows:
         return _row(
             workload="jobs",
-            status="analyzable",
+            status=statuses.ANALYZABLE,
             can_analyse=True,
             object_name="system.lakeflow.job_run_timeline",
             row_count=job_records,
             detail="Job billing and job run timeline both have rows. Retry and duration rules can be designed against the timeline.",
             next_step="Keep job remediation out of the POC. Use the timeline for failures and duration, and billing for DBU.",
         )
-    if (job_records or 0) > 0 and timeline.status == "not_found":
+    if (job_records or 0) > 0 and timeline.status == statuses.NOT_FOUND:
         return _row(
             workload="jobs",
-            status="partial",
+            status=statuses.PARTIAL,
             can_analyse=True,
             object_name="system.billing.usage",
             row_count=job_records,
@@ -446,10 +447,10 @@ def _jobs_row(facts: ProbeFacts) -> ReportRow:
                 "A missing timeline is not zero failures."
             ),
         )
-    if (job_records or 0) > 0 and timeline.status == "empty":
+    if (job_records or 0) > 0 and timeline.status == statuses.EMPTY:
         return _row(
             workload="jobs",
-            status="partial",
+            status=statuses.PARTIAL,
             can_analyse=True,
             object_name="system.lakeflow.job_run_timeline",
             row_count=job_records,
@@ -463,17 +464,17 @@ def _jobs_row(facts: ProbeFacts) -> ReportRow:
     if (job_records or 0) == 0 and timeline_rows:
         return _row(
             workload="jobs",
-            status="partial",
+            status=statuses.PARTIAL,
             can_analyse=True,
             object_name="system.lakeflow.job_run_timeline",
             row_count=timeline.row_count,
             detail="Job run timeline has rows. Job billing in this lookback does not.",
             next_step="Analyse run history. Cost for those runs is unknown until billing usage lands in the window.",
         )
-    if timeline.status == "permission_denied" and (job_records or 0) == 0:
+    if timeline.status == statuses.PERMISSION_DENIED and (job_records or 0) == 0:
         return _row(
             workload="jobs",
-            status="not_accessible",
+            status=statuses.NOT_ACCESSIBLE,
             can_analyse=False,
             object_name="system.lakeflow.job_run_timeline",
             detail=f"No job billing was in the lookback. The run timeline is not readable. {timeline.detail}",
@@ -483,10 +484,10 @@ def _jobs_row(facts: ProbeFacts) -> ReportRow:
             ),
             seed_path=JOB_SEED,
         )
-    if timeline.status == "not_found":
+    if timeline.status == statuses.NOT_FOUND:
         return _row(
             workload="jobs",
-            status="not_observed",
+            status=statuses.NOT_OBSERVED,
             can_analyse=False,
             object_name="system.lakeflow.job_run_timeline",
             row_count=0,
@@ -499,7 +500,7 @@ def _jobs_row(facts: ProbeFacts) -> ReportRow:
         )
     return _row(
         workload="jobs",
-        status="not_observed",
+        status=statuses.NOT_OBSERVED,
         can_analyse=False,
         object_name="system.lakeflow.job_run_timeline",
         row_count=0,
@@ -520,10 +521,10 @@ def _sql_row(facts: ProbeFacts) -> ReportRow:
         ("system.compute.warehouse_events", events),
         ("system.query.history", history),
     )
-    readable = [name for name, fact in sources if fact.status == "ok" and (fact.row_count or 0) > 0]
+    readable = [name for name, fact in sources if fact.status == statuses.OK and (fact.row_count or 0) > 0]
     if readable or (warehouse_ids or 0) > 0 or (sql_records or 0) > 0:
-        missing = [name for name, fact in sources if fact.status in {"not_found", "permission_denied", "empty", "error"}]
-        status = "analyzable" if not missing else "partial"
+        missing = [name for name, fact in sources if fact.status in {statuses.NOT_FOUND, statuses.PERMISSION_DENIED, statuses.EMPTY, statuses.ERROR}]
+        status = statuses.ANALYZABLE if not missing else statuses.PARTIAL
         return _row(
             workload="sql_warehouse",
             status=status,
@@ -540,18 +541,18 @@ def _sql_row(facts: ProbeFacts) -> ReportRow:
                 "and query history; leave those rules unbuilt while their tables are missing."
             ),
         )
-    if facts.identifier_status != "ok" and all(fact.status in {"not_found", "permission_denied", "error"} for _, fact in sources):
+    if facts.identifier_status != statuses.OK and all(fact.status in {statuses.NOT_FOUND, statuses.PERMISSION_DENIED, statuses.ERROR} for _, fact in sources):
         return _row(
             workload="sql_warehouse",
-            status="insufficient_data",
+            status=statuses.INSUFFICIENT_DATA,
             can_analyse=False,
             detail="Warehouse identifiers and SQL system tables were not validated.",
             next_step="Do not treat SQL usage as zero. Restore SELECT on the SQL system tables or billing identifiers and probe again.",
         )
-    tables_missing = all(fact.status == "not_found" for _, fact in sources)
+    tables_missing = all(fact.status == statuses.NOT_FOUND for _, fact in sources)
     return _row(
         workload="sql_warehouse",
-        status="not_observed" if not tables_missing else "not_accessible",
+        status=statuses.NOT_OBSERVED if not tables_missing else "not_accessible",
         can_analyse=False,
         object_name="system.query.history",
         row_count=0 if warehouse_ids == 0 or sql_records == 0 else None,
@@ -574,11 +575,11 @@ def _pipeline_row(facts: ProbeFacts) -> ReportRow:
     timeline = _table(facts, "system.lakeflow.pipeline_update_timeline")
     pipeline_ids = _identifier_sum(facts, "records_with_pipeline_id")
     pipeline_records = _product_records(facts, _is_pipeline_product)
-    timeline_rows = timeline.status == "ok" and (timeline.row_count or 0) > 0
+    timeline_rows = timeline.status == statuses.OK and (timeline.row_count or 0) > 0
     if timeline_rows or (pipeline_ids or 0) > 0 or (pipeline_records or 0) > 0:
         return _row(
             workload="lakeflow_pipelines",
-            status="analyzable" if timeline_rows else "partial",
+            status=statuses.ANALYZABLE if timeline_rows else "partial",
             can_analyse=True,
             object_name="system.lakeflow.pipeline_update_timeline",
             row_count=pipeline_records if pipeline_records is not None else pipeline_ids,
@@ -592,10 +593,10 @@ def _pipeline_row(facts: ProbeFacts) -> ReportRow:
                 "Do not infer throughput from storage billing."
             ),
         )
-    if timeline.status == "not_found" and (pipeline_ids in {None, 0}) and (pipeline_records in {None, 0}):
+    if timeline.status == statuses.NOT_FOUND and (pipeline_ids in {None, 0}) and (pipeline_records in {None, 0}):
         return _row(
             workload="lakeflow_pipelines",
-            status="not_accessible",
+            status=statuses.NOT_ACCESSIBLE,
             can_analyse=False,
             object_name="system.lakeflow.pipeline_update_timeline",
             detail="The pipeline update timeline is not visible, and billing has no pipeline identifier in the lookback.",
@@ -605,10 +606,10 @@ def _pipeline_row(facts: ProbeFacts) -> ReportRow:
                 "Missing pipeline rows are not zero throughput."
             ),
         )
-    if timeline.status == "permission_denied":
+    if timeline.status == statuses.PERMISSION_DENIED:
         return _row(
             workload="lakeflow_pipelines",
-            status="not_accessible",
+            status=statuses.NOT_ACCESSIBLE,
             can_analyse=False,
             object_name="system.lakeflow.pipeline_update_timeline",
             detail=timeline.detail,
@@ -616,7 +617,7 @@ def _pipeline_row(facts: ProbeFacts) -> ReportRow:
         )
     return _row(
         workload="lakeflow_pipelines",
-        status="not_observed",
+        status=statuses.NOT_OBSERVED,
         can_analyse=False,
         object_name="system.lakeflow.pipeline_update_timeline",
         row_count=0,
@@ -643,7 +644,7 @@ def _dynamic_products(facts: ProbeFacts) -> list[ReportRow]:
         rows.append(
             _row(
                 workload=f"billing_product_{name.lower()}",
-                status="informational",
+                status=statuses.INFORMATIONAL,
                 can_analyse=False,
                 row_count=product.records,
                 min_time=product.min_usage_date,
@@ -661,7 +662,7 @@ def _dynamic_products(facts: ProbeFacts) -> list[ReportRow]:
 def _blocked_workload(workload: str, detail: str) -> ReportRow:
     return _row(
         workload=workload,
-        status="insufficient_data" if detail else "insufficient_data",
+        status=statuses.INSUFFICIENT_DATA,
         can_analyse=False,
         detail=detail or "Required billing telemetry was not read.",
         next_step="Restore the failed read and probe again. Do not treat the missing extract as zero usage.",
@@ -675,7 +676,7 @@ def evidence_rows(facts: ProbeFacts) -> list[ReportRow]:
             check_id="session",
             workload="session",
             object_name="current_catalog",
-            status="ok" if facts.session_status == "ok" else facts.session_status,
+            status=statuses.OK if facts.session_status == statuses.OK else facts.session_status,
             can_analyse=False,
             detail=facts.session_detail,
             next_step="Confirm this identity is the one that should run Cost Guard.",
@@ -690,7 +691,7 @@ def evidence_rows(facts: ProbeFacts) -> list[ReportRow]:
             detail=facts.inventory_detail,
             next_step=(
                 "Table visibility came from information_schema."
-                if facts.inventory_status == "ok"
+                if facts.inventory_status == statuses.OK
                 else "information_schema was not readable. Each table was probed directly."
             ),
         ),
@@ -716,22 +717,22 @@ def evidence_rows(facts: ProbeFacts) -> list[ReportRow]:
 
 
 def _evidence_status(fact: TableFact, required: bool) -> str:
-    if fact.status == "not_found" and not required:
-        return "optional_not_present"
+    if fact.status == statuses.NOT_FOUND and not required:
+        return statuses.OPTIONAL_NOT_PRESENT
     return fact.status
 
 
 def _evidence_next_step(fact: TableFact, required: bool) -> str:
-    if fact.status == "ok":
+    if fact.status == statuses.OK:
         return "Readable. Freshness is included when a validated time column was used."
-    if fact.status == "empty":
+    if fact.status == statuses.EMPTY:
         return "The table is readable and returned no rows. That is an empty source, not zero waste."
-    if fact.status == "outside_lookback":
+    if fact.status == statuses.OUTSIDE_LOOKBACK:
         return "Widen the lookback before calling this source absent."
-    if fact.status == "not_found" and required:
+    if fact.status == statuses.NOT_FOUND and required:
         return "Platform table is not visible. Do not create it. Keep detectors that need it unbuilt."
-    if fact.status == "not_found" and not required:
+    if fact.status == statuses.NOT_FOUND and not required:
         return "No action. This table is optional for the POC."
-    if fact.status == "permission_denied":
+    if fact.status == statuses.PERMISSION_DENIED:
         return "Request the minimum SELECT privilege. Do not replace the table with zeros."
     return "Read the error, fix access or the statement, and probe again."
