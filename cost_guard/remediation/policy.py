@@ -46,4 +46,9 @@ def default_policies() -> tuple[Policy, ...]:
             allowlist=(),
         ).validate(),
         Policy(id="review-warehouse-idle", rule_id="warehouse_idle").validate(),
+        Policy(id="review-job-dbu-spike", rule_id="job_dbu_spike").validate(),
+        Policy(id="review-pipeline-spike", rule_id="pipeline_daily_spike").validate(),
+        Policy(id="review-cluster-no-auto-term", rule_id="cluster_no_auto_termination").validate(),
+        Policy(id="review-warehouse-no-auto-stop", rule_id="warehouse_no_auto_stop").validate(),
+        Policy(id="review-scan-heavy-sql", rule_id="sql_scan_heavy_queries").validate(),
     )

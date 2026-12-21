@@ -6,7 +6,7 @@ Workspace coverage and billing analysis for the Cost Guard POC. It answers three
 - Which objects are missing, denied, or empty?
 - Which of those gaps are fixed by creating a small workflow, and which are platform limits?
 
-Detection rules and a dry-run remediation planner are included. They are scoped to the telemetry the coverage notebook confirms: billing, pricing, interactive serverless, notebooks, jobs, and SQL query history. Idle classic cluster termination and idle warehouse windows stay not-evaluated until their telemetry exists, and no automated action executes.
+Detection rules and a dry-run remediation planner are included. They are scoped to the telemetry the coverage notebook confirms: billing, pricing, interactive serverless, notebooks, jobs, SQL query history, cluster inventory, and warehouse inventory. Idle classic cluster termination and idle warehouse windows stay not-evaluated until their telemetry exists, and no automated action executes.
 
 ## What the billing notebook already showed
 
@@ -58,9 +58,11 @@ The price match is the one already confirmed in the workspace: same `cloud`, `sk
 
 `notebooks/04_detection` runs the rule engine in `cost_guard/detection` and the planner in `cost_guard/remediation`.
 
-Rules: `job_failed_runs`, `job_retry_pattern`, `job_duration_outlier`, `sql_expensive_queries`, `interactive_daily_spike`, `unpriced_sku_usage`, `untagged_interactive_usage`, `classic_cluster_idle`, `warehouse_idle`. A rule fires only on evidence. A failed read is `not_evaluated`, a short history is `insufficient_data`, and an empty source is `not_fired`. None of these is an impact of zero. Estimated impact shows what was observed and labels the avoidable part unknown rather than inventing a saving.
+Rules: `job_failed_runs`, `job_retry_pattern`, `job_duration_outlier`, `sql_expensive_queries`, `sql_scan_heavy_queries`, `interactive_daily_spike`, `job_dbu_spike`, `pipeline_daily_spike`, `unpriced_sku_usage`, `untagged_interactive_usage`, `classic_cluster_idle`, `cluster_no_auto_termination`, `warehouse_idle`, `warehouse_no_auto_stop`. A rule fires only on evidence. A failed read is `not_evaluated`, a short history is `insufficient_data`, and an empty source is `not_fired`. None of these is an impact of zero. Estimated impact shows what was observed and labels the avoidable part unknown rather than inventing a saving.
 
 The planner in `cost_guard/remediation` maps fired findings to policies. Every default policy is advisory except one dry-run terminate for classic interactive clusters, and that policy has an empty allowlist. Nothing is terminated, and no destructive API is called. Planned and blocked actions are recorded as audit rows. The findings append `cost_guard.findings_report_v1` when the current catalog allows it; the on-screen tables are the result even when that write is denied.
+
+See `ONBOARDING.md` for a guided walkthrough of the repo and `SOLUTION_STATUS.md` for the vision-vs-build alignment and roadmap.
 
 ## Local tests
 

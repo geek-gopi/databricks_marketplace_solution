@@ -60,6 +60,11 @@ def _responses():
         "detection_warehouse_events": Exception(
             "[DELTA_SHARING_PROVISIONING_STATE_NOT_ACTIVE] not synchronized"
         ),
+        "detection_scan_heavy": [],
+        "detection_job_daily": [],
+        "detection_pipeline_daily": [],
+        "detection_cluster_auto_termination": [],
+        "detection_warehouse_auto_stop": [],
     }
 
 
@@ -167,3 +172,70 @@ def test_every_rule_query_is_tagged_and_lookback_validated():
 
     for _name, statement in rule_statements(30):
         check_id_from(statement)  # raises when the tag is missing
+
+
+def test_new_de_workload_rules_fire_on_evidence():
+    responses = _responses()
+    responses["detection_classic_clusters"] = [{"row_present": 1}]
+    responses["detection_cluster_auto_termination"] = [
+        {"cluster_id": "c1", "cluster_name": "shared-dev", "auto_termination_minutes": None}
+    ]
+    responses["detection_warehouses"] = [{"row_present": 1}]
+    responses["detection_warehouse_events"] = []
+    responses["detection_warehouse_auto_stop"] = [
+        {"warehouse_id": "w1", "warehouse_name": "Analytics", "auto_stop_minutes": 0}
+    ]
+    responses["detection_scan_heavy"] = [
+        {
+            "statement_id": "s9",
+            "executed_by": "tester",
+            "read_bytes": 5_000_000_000,
+            "read_rows": 10_000_000,
+            "produced_rows": 100,
+            "statement_preview": "SELECT * FROM events",
+        }
+    ]
+    responses["detection_job_daily"] = [
+        {"usage_date": "2026-12-01", "total_usage": "0.01", "estimated_priced_cost": "0.001"},
+        {"usage_date": "2026-12-02", "total_usage": "0.02", "estimated_priced_cost": "0.002"},
+        {"usage_date": "2026-12-03", "total_usage": "5.0", "estimated_priced_cost": "0.5"},
+    ]
+    fired = {
+        finding.rule_id: finding
+        for finding in run_detection(ScriptedExecutor(responses), lookback_days=30).fired
+    }
+
+    assert fired["cluster_no_auto_termination"].resource == "c1"
+    assert "none set" in fired["cluster_no_auto_termination"].evidence
+    assert fired["warehouse_no_auto_stop"].resource == "w1"
+    assert "auto_stop=0 minutes" in fired["warehouse_no_auto_stop"].evidence
+    assert fired["sql_scan_heavy_queries"].resource == "s9"
+    assert "rows_read=10000000" in fired["sql_scan_heavy_queries"].evidence
+    assert fired["job_dbu_spike"].resource == "2026-12-03"
+    assert "median=0.02" in fired["job_dbu_spike"].evidence
+
+
+def test_compliant_clusters_and_warehouses_do_not_fire():
+    responses = _responses()
+    responses["detection_classic_clusters"] = [{"row_present": 1}]
+    responses["detection_cluster_auto_termination"] = []
+    responses["detection_warehouses"] = [{"row_present": 1}]
+    responses["detection_warehouse_events"] = []
+    responses["detection_warehouse_auto_stop"] = []
+    findings = _by_rule(run_detection(ScriptedExecutor(responses), lookback_days=30))
+
+    assert findings["cluster_no_auto_termination"].status == NOT_FIRED
+    assert "violations=0" in findings["cluster_no_auto_termination"].evidence
+    assert findings["warehouse_no_auto_stop"].status == NOT_FIRED
+    assert "violations=0" in findings["warehouse_no_auto_stop"].evidence
+
+
+def test_pipeline_spike_respects_minimum_usage_floor():
+    responses = _responses()
+    responses["detection_pipeline_daily"] = [
+        {"usage_date": "2026-12-01", "total_usage": "0.001", "estimated_priced_cost": "0.0005"},
+        {"usage_date": "2026-12-02", "total_usage": "0.002", "estimated_priced_cost": "0.001"},
+        {"usage_date": "2026-12-03", "total_usage": "0.04", "estimated_priced_cost": "0.02"},
+    ]
+    findings = _by_rule(run_detection(ScriptedExecutor(responses), lookback_days=30))
+    assert findings["pipeline_daily_spike"].status == NOT_FIRED

@@ -91,3 +91,15 @@ def test_policy_rejects_unknown_action_and_mode():
         except ValueError:
             continue
         raise AssertionError(f"{bad!r} should have been rejected")
+
+
+def test_new_de_workload_rules_have_default_policies():
+    policy_rules = {policy.rule_id for policy in default_policies()}
+    for rule in (
+        "job_dbu_spike",
+        "pipeline_daily_spike",
+        "cluster_no_auto_termination",
+        "warehouse_no_auto_stop",
+        "sql_scan_heavy_queries",
+    ):
+        assert rule in policy_rules, rule

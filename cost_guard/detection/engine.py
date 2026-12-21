@@ -24,10 +24,15 @@ from cost_guard.detection.models import (
 )
 from cost_guard.detection.sql import (
     classic_clusters_sql,
+    cluster_auto_termination_sql,
     expensive_queries_sql,
     interactive_daily_sql,
+    job_daily_sql,
     job_run_stats_sql,
+    pipeline_daily_sql,
+    scan_heavy_queries_sql,
     untagged_usage_sql,
+    warehouse_auto_stop_sql,
     warehouse_events_sql,
     warehouses_sql,
 )
@@ -48,6 +53,10 @@ class Thresholds:
     job_retry_runs: int = 5
     job_min_samples: int = 5
     job_duration_factor: float = 3.0
+    scan_min_read_bytes: int = 1_073_741_824
+    scan_output_ratio: float = 1000.0
+    job_spike_min_usage: float = 0.05
+    pipeline_spike_min_usage: float = 0.05
 
 
 def run_detection(
@@ -63,11 +72,16 @@ def run_detection(
     findings: list[Finding] = []
     findings.extend(_job_rules(executor, days, rules))
     findings.extend(_expensive_query_rule(executor, days, rules))
+    findings.extend(_scan_heavy_rule(executor, days, rules))
     findings.extend(_interactive_spike_rule(executor, days, rules))
+    findings.extend(_job_dbu_spike_rule(executor, days, rules))
+    findings.extend(_pipeline_spike_rule(executor, days, rules))
     findings.extend(_unpriced_rule(executor, days))
     findings.extend(_untagged_rule(executor, days))
     findings.extend(_classic_cluster_rule(executor))
+    findings.extend(_cluster_auto_termination_rule(executor))
     findings.extend(_warehouse_idle_rule(executor))
+    findings.extend(_warehouse_auto_stop_rule(executor))
     return DetectionReport(lookback_days=days, generated_at=generated_at.isoformat(), findings=findings)
 
 
@@ -328,10 +342,72 @@ def _expensive_query_rule(executor: SqlExecutor, days: int, rules: Thresholds) -
 
 
 def _interactive_spike_rule(executor: SqlExecutor, days: int, rules: Thresholds) -> list[Finding]:
+    return _daily_spike_rule(
+        executor,
+        days,
+        rules,
+        statement=interactive_daily_sql(days),
+        rule_id="interactive_daily_spike",
+        workload="interactive_serverless",
+        min_usage=rules.spike_min_usage,
+        unit="DBU",
+        recommended_action=(
+            "Check which notebooks ran that day (usage_metadata.notebook_id in billing) and whether the heavy day was expected work."
+        ),
+    )
+
+
+def _job_dbu_spike_rule(executor: SqlExecutor, days: int, rules: Thresholds) -> list[Finding]:
+    return _daily_spike_rule(
+        executor,
+        days,
+        rules,
+        statement=job_daily_sql(days),
+        rule_id="job_dbu_spike",
+        workload="jobs",
+        min_usage=rules.job_spike_min_usage,
+        unit="DBU",
+        recommended_action=(
+            "Compare the spike day with the job runs in the timeline: retries, larger inputs, or a code change burning more DBUs than the 30-day baseline."
+        ),
+    )
+
+
+def _pipeline_spike_rule(executor: SqlExecutor, days: int, rules: Thresholds) -> list[Finding]:
+    return _daily_spike_rule(
+        executor,
+        days,
+        rules,
+        statement=pipeline_daily_sql(days),
+        rule_id="pipeline_daily_spike",
+        workload="lakeflow_pipelines",
+        min_usage=rules.pipeline_spike_min_usage,
+        unit="DBU",
+        recommended_action=(
+            "Check whether the spike came from continuous mode or a full recomputation. Scheduled micro-batches (Trigger.AvailableNow) may meet the downstream SLA at lower cost."
+        ),
+    )
+
+
+def _daily_spike_rule(
+    executor: SqlExecutor,
+    days: int,
+    rules: Thresholds,
+    *,
+    statement: str,
+    rule_id: str,
+    workload: str,
+    min_usage: float,
+    unit: str,
+    recommended_action: str,
+) -> list[Finding]:
+    """Generic day-spike detector: fires when a day exceeds the median active
+    day by the spike factor while clearing the per-rule minimum usage floor.
+    Reused by the interactive, jobs, and pipeline spike rules."""
     try:
-        rows = executor.query(interactive_daily_sql(days))
+        rows = executor.query(statement)
     except Exception as exc:
-        return [_not_evaluated("interactive_daily_spike", "interactive_serverless", exc)]
+        return [_not_evaluated(rule_id, workload, exc)]
     series: list[tuple[str, float, str]] = []
     for row in rows:
         usage = _float_or_none(row.get("total_usage"))
@@ -339,8 +415,8 @@ def _interactive_spike_rule(executor: SqlExecutor, days: int, rules: Thresholds)
         if usage is None or date is None:
             return [
                 _finding(
-                    rule_id="interactive_daily_spike",
-                    workload="interactive_serverless",
+                    rule_id=rule_id,
+                    workload=workload,
                     status=NOT_EVALUATED,
                     severity="unknown",
                     estimated_impact="unknown",
@@ -352,43 +428,41 @@ def _interactive_spike_rule(executor: SqlExecutor, days: int, rules: Thresholds)
     if not series:
         return [
             _finding(
-                rule_id="interactive_daily_spike",
-                workload="interactive_serverless",
+                rule_id=rule_id,
+                workload=workload,
                 status=NOT_FIRED,
                 severity="none",
                 evidence="days=0",
                 estimated_impact="none observed",
-                detail="No interactive usage rows in the lookback.",
+                detail=f"No {workload} usage rows in the lookback.",
             )
         ]
     baseline = median([usage for _, usage, _ in series])
     findings: list[Finding] = []
     for date, usage, cost in series:
-        if usage >= rules.spike_min_usage and usage > rules.spike_factor * baseline:
+        if usage >= min_usage and usage > rules.spike_factor * baseline:
             findings.append(
                 _finding(
-                    rule_id="interactive_daily_spike",
-                    workload="interactive_serverless",
+                    rule_id=rule_id,
+                    workload=workload,
                     resource=date,
                     status=FIRED,
                     severity="medium",
                     evidence=(
-                        f"usage={usage} DBU on {date} vs median={baseline} DBU/day across {len(series)} active days; "
+                        f"usage={usage} {unit} on {date} vs median={baseline} {unit}/day across {len(series)} active days; "
                         f"priced cost of the day={cost or '0'}"
                     ),
                     estimated_impact="observed cost shown; the avoidable part is not assumed",
-                    recommended_action=(
-                        "Check which notebooks ran that day (usage_metadata.notebook_id in billing) and whether the heavy day was expected work."
-                    ),
-                    detail="Interactive serverless usage on this day was a multiple of the median active day.",
+                    recommended_action=recommended_action,
+                    detail="Usage on this day was a multiple of the median active day.",
                 )
             )
     if findings:
         return findings
     return [
         _finding(
-            rule_id="interactive_daily_spike",
-            workload="interactive_serverless",
+            rule_id=rule_id,
+            workload=workload,
             status=NOT_FIRED,
             severity="none",
             evidence=f"days={len(series)}, median={baseline}",
@@ -571,5 +645,196 @@ def _warehouse_idle_rule(executor: SqlExecutor) -> list[Finding]:
             estimated_impact="unknown",
             detail="This POC does not compute warehouse idle windows yet. Inventory and events are readable.",
             next_step="Implement the idle-window calculation on system.compute.warehouse_events before firing this rule.",
+        )
+    ]
+
+
+def _cluster_auto_termination_rule(executor: SqlExecutor) -> list[Finding]:
+    try:
+        presence = executor.query(classic_clusters_sql())
+    except Exception as exc:
+        return [_not_evaluated("cluster_no_auto_termination", "classic_interactive_cluster", exc)]
+    if not presence:
+        return [
+            _finding(
+                rule_id="cluster_no_auto_termination",
+                workload="classic_interactive_cluster",
+                status=NOT_FIRED,
+                severity="none",
+                evidence="cluster rows=0",
+                estimated_impact="none observed",
+                detail=(
+                    "No cluster inventory rows exist in this workspace, so no cluster is missing "
+                    "auto-termination. An empty inventory is not a saving of zero."
+                ),
+            )
+        ]
+    try:
+        rows = executor.query(cluster_auto_termination_sql())
+    except Exception as exc:
+        return [
+            _finding(
+                rule_id="cluster_no_auto_termination",
+                workload="classic_interactive_cluster",
+                status=INSUFFICIENT_DATA,
+                severity="unknown",
+                estimated_impact="unknown",
+                detail=f"The cluster inventory is readable, but the auto-termination read failed: {short_error(exc)}",
+                next_step="Restore the auto_termination_minutes read, then re-run detection.",
+            )
+        ]
+    findings: list[Finding] = []
+    for row in rows:
+        minutes = _int_or_none(row.get("auto_termination_minutes"))
+        findings.append(
+            _finding(
+                rule_id="cluster_no_auto_termination",
+                workload="classic_interactive_cluster",
+                resource=str(row.get("cluster_id") or "unknown"),
+                status=FIRED,
+                severity="medium",
+                evidence=(
+                    f"auto_termination={'none set' if minutes is None else str(minutes) + ' minutes'} "
+                    f"on {row.get('cluster_name') or 'an unnamed cluster'}"
+                ),
+                estimated_impact="not estimated; idle minutes keep billing until the cluster stops",
+                recommended_action=(
+                    "Set auto-termination on the cluster, or stop it. Multi-node clusters left running between edits are the most common interactive waste."
+                ),
+                detail="The cluster has no effective auto-termination.",
+            )
+        )
+    if findings:
+        return findings
+    return [
+        _finding(
+            rule_id="cluster_no_auto_termination",
+            workload="classic_interactive_cluster",
+            status=NOT_FIRED,
+            severity="none",
+            evidence="clusters present; violations=0",
+            estimated_impact="none observed",
+            detail="Every cluster in the inventory has an auto-termination policy.",
+        )
+    ]
+
+
+def _warehouse_auto_stop_rule(executor: SqlExecutor) -> list[Finding]:
+    try:
+        presence = executor.query(warehouses_sql())
+    except Exception as exc:
+        return [_not_evaluated("warehouse_no_auto_stop", "sql_warehouse", exc)]
+    if not presence:
+        return [
+            _finding(
+                rule_id="warehouse_no_auto_stop",
+                workload="sql_warehouse",
+                status=NOT_FIRED,
+                severity="none",
+                evidence="warehouse rows=0",
+                estimated_impact="none observed",
+                detail="No SQL warehouse inventory rows exist in this workspace. An empty inventory is not a saving of zero.",
+            )
+        ]
+    try:
+        rows = executor.query(warehouse_auto_stop_sql())
+    except Exception as exc:
+        return [
+            _finding(
+                rule_id="warehouse_no_auto_stop",
+                workload="sql_warehouse",
+                status=INSUFFICIENT_DATA,
+                severity="unknown",
+                estimated_impact="unknown",
+                detail=f"Warehouse inventory is readable, but the auto-stop read failed: {short_error(exc)}",
+                next_step="Restore the auto_stop_minutes read, then re-run detection.",
+            )
+        ]
+    findings: list[Finding] = []
+    for row in rows:
+        minutes = _int_or_none(row.get("auto_stop_minutes"))
+        findings.append(
+            _finding(
+                rule_id="warehouse_no_auto_stop",
+                workload="sql_warehouse",
+                resource=str(row.get("warehouse_id") or "unknown"),
+                status=FIRED,
+                severity="medium",
+                evidence=(
+                    f"auto_stop={'none set' if minutes is None else str(minutes) + ' minutes'} "
+                    f"on {row.get('warehouse_name') or 'an unnamed warehouse'}"
+                ),
+                estimated_impact="not estimated; an awake warehouse bills for every idle minute",
+                recommended_action=(
+                    "Set an auto-stop window on the warehouse, or schedule its stop. A warehouse kept awake around the clock is one of the largest recurring wastes."
+                ),
+                detail="The warehouse has no effective auto-stop.",
+            )
+        )
+    if findings:
+        return findings
+    return [
+        _finding(
+            rule_id="warehouse_no_auto_stop",
+            workload="sql_warehouse",
+            status=NOT_FIRED,
+            severity="none",
+            evidence="warehouses present; violations=0",
+            estimated_impact="none observed",
+            detail="Every warehouse in the inventory has an auto-stop window.",
+        )
+    ]
+
+
+def _scan_heavy_rule(executor: SqlExecutor, days: int, rules: Thresholds) -> list[Finding]:
+    try:
+        rows = executor.query(scan_heavy_queries_sql(days))
+    except Exception as exc:
+        return [_not_evaluated("sql_scan_heavy_queries", "sql_warehouse", exc)]
+    findings: list[Finding] = []
+    for row in rows:
+        scanned = _int_or_none(row.get("read_bytes"))
+        read_rows = _int_or_none(row.get("read_rows"))
+        produced = _int_or_none(row.get("produced_rows"))
+        if scanned is None or read_rows is None or produced is None:
+            continue
+        if scanned <= rules.scan_min_read_bytes:
+            continue
+        if produced > 0 and read_rows <= rules.scan_output_ratio * produced:
+            continue
+        ratio = "no rows returned" if produced == 0 else str(round(read_rows / produced, 1))
+        findings.append(
+            _finding(
+                rule_id="sql_scan_heavy_queries",
+                workload="sql_warehouse",
+                resource=str(row.get("statement_id") or "unknown"),
+                status=FIRED,
+                severity="medium",
+                evidence=(
+                    f"read_bytes={scanned}; rows_read={read_rows}; rows_returned={produced}; ratio={ratio}"
+                ),
+                estimated_impact="not estimated; scan volume is an indicator, not a saving",
+                recommended_action=(
+                    "Review the statement for a missing partition filter, an unbounded scan, or SELECT *. Add pruning or a LIMIT before re-running."
+                ),
+                detail=str(row.get("statement_preview") or ""),
+            )
+        )
+    if findings:
+        return findings
+    detail = (
+        f"The {len(rows)} largest scans in the lookback returned a comparable number of rows."
+        if rows
+        else "Query history returned no scannable rows in the lookback."
+    )
+    return [
+        _finding(
+            rule_id="sql_scan_heavy_queries",
+            workload="sql_warehouse",
+            status=NOT_FIRED,
+            severity="none",
+            evidence=f"statements checked={len(rows)}",
+            estimated_impact="none observed",
+            detail=detail,
         )
     ]

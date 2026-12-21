@@ -47,7 +47,13 @@ LIMIT 50
     return tagged("detection_expensive_queries", body)
 
 
-def interactive_daily_sql(lookback_days: int) -> str:
+_BILLING_PRODUCTS = frozenset({"INTERACTIVE", "JOBS", "PIPELINE"})
+
+
+def product_daily_sql(product: str, lookback_days: int, check_id: str) -> str:
+    """Daily priced usage and estimated cost for one billing product."""
+    if product not in _BILLING_PRODUCTS:
+        raise ValueError(f"Unknown billing product: {product}")
     days = validated_lookback_days(lookback_days)
     body = f"""
 {priced_usage_ctes(days)}
@@ -57,11 +63,23 @@ SELECT
     CAST(SUM(CASE WHEN effective_list_price IS NULL THEN 0 ELSE usage_quantity * effective_list_price END) AS STRING) AS estimated_priced_cost
 FROM priced
 WHERE price_rank = 1
-  AND billing_origin_product = 'INTERACTIVE'
+  AND billing_origin_product = '{product}'
 GROUP BY usage_date
 ORDER BY usage_date
 """
-    return tagged("detection_interactive_daily", body)
+    return tagged(check_id, body)
+
+
+def interactive_daily_sql(lookback_days: int) -> str:
+    return product_daily_sql("INTERACTIVE", lookback_days, "detection_interactive_daily")
+
+
+def job_daily_sql(lookback_days: int) -> str:
+    return product_daily_sql("JOBS", lookback_days, "detection_job_daily")
+
+
+def pipeline_daily_sql(lookback_days: int) -> str:
+    return product_daily_sql("PIPELINE", lookback_days, "detection_pipeline_daily")
 
 
 def untagged_usage_sql(lookback_days: int) -> str:
@@ -108,15 +126,67 @@ LIMIT 1
     return tagged("detection_warehouse_events", body)
 
 
+def cluster_auto_termination_sql() -> str:
+    body = """
+SELECT
+    CAST(cluster_id AS STRING) AS cluster_id,
+    COALESCE(cluster_name, '') AS cluster_name,
+    auto_termination_minutes
+FROM system.compute.clusters
+WHERE auto_termination_minutes IS NULL OR auto_termination_minutes <= 0
+ORDER BY cluster_id
+"""
+    return tagged("detection_cluster_auto_termination", body)
+
+
+def warehouse_auto_stop_sql() -> str:
+    body = """
+SELECT
+    CAST(warehouse_id AS STRING) AS warehouse_id,
+    COALESCE(warehouse_name, '') AS warehouse_name,
+    auto_stop_minutes
+FROM system.compute.warehouses
+WHERE auto_stop_minutes IS NULL OR auto_stop_minutes <= 0
+ORDER BY warehouse_id
+"""
+    return tagged("detection_warehouse_auto_stop", body)
+
+
+def scan_heavy_queries_sql(lookback_days: int) -> str:
+    days = validated_lookback_days(lookback_days)
+    body = f"""
+SELECT
+    CAST(statement_id AS STRING) AS statement_id,
+    COALESCE(executed_by, 'unknown') AS executed_by,
+    read_bytes,
+    read_rows,
+    produced_rows,
+    SUBSTR(COALESCE(statement_text, ''), 1, 120) AS statement_preview
+FROM system.query.history
+WHERE start_time >= current_timestamp() - INTERVAL {days} DAYS
+  AND read_bytes IS NOT NULL
+  AND read_rows IS NOT NULL
+  AND produced_rows IS NOT NULL
+ORDER BY read_bytes DESC
+LIMIT 50
+"""
+    return tagged("detection_scan_heavy", body)
+
+
 def rule_statements(lookback_days: int) -> list[tuple[str, str]]:
     """Every detection query, in the order the engine runs them."""
     return [
         ("detection_job_run_stats", job_run_stats_sql(lookback_days)),
         ("detection_expensive_queries", expensive_queries_sql(lookback_days)),
+        ("detection_scan_heavy", scan_heavy_queries_sql(lookback_days)),
         ("detection_interactive_daily", interactive_daily_sql(lookback_days)),
+        ("detection_job_daily", job_daily_sql(lookback_days)),
+        ("detection_pipeline_daily", pipeline_daily_sql(lookback_days)),
         ("unpriced_skus", unpriced_sql(lookback_days)),
         ("detection_untagged_usage", untagged_usage_sql(lookback_days)),
         ("detection_classic_clusters", classic_clusters_sql()),
+        ("detection_cluster_auto_termination", cluster_auto_termination_sql()),
         ("detection_warehouses", warehouses_sql()),
         ("detection_warehouse_events", warehouse_events_sql()),
+        ("detection_warehouse_auto_stop", warehouse_auto_stop_sql()),
     ]
